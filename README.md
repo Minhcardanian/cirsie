@@ -150,7 +150,7 @@ Relative artifact paths resolve against the server's working directory. Results 
 
 ### Browser preview
 
-`npm run dev` serves a browser version at `http://127.0.0.1:5173`. It uses the same analyzer and comparison as the extension. Load the example comparison or open local files, then filter, page and export JSON or Markdown. Files stay in the browser.
+`npm run dev` serves a browser version at `http://127.0.0.1:5173`. It uses the same analyzer and comparison as the extension. Load the example comparison or open local files, then filter, page, review lint findings and export JSON or Markdown. Files stay in the browser.
 
 ### Limits
 
