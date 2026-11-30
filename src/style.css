@@ -54,3 +54,21 @@ pre { max-width: 100%; overflow: auto; }
   .diff { grid-template-columns: minmax(0, 1fr); }
   .diff pre { max-height: 220px; }
 }
+
+/* Lint */
+.lintbox { background: #fffaf0; color: #3d2a0c; padding: 12px 28px; border-top: 1px solid #f0dfbf; }
+.lintbox summary { cursor: pointer; font-weight: 600; }
+.lintbox p { font-size: 12px; color: #6b5532; margin: 6px 0; }
+.lintbox ul { list-style: none; padding: 0; margin: 0; max-height: 160px; overflow: auto; }
+.lintbox li { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; }
+.lintbox strong { flex: none; min-width: 80px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+.lintbox strong::before, .lintnote::before { margin-right: 4px; }
+[data-severity="warning"] > strong::before, .lintnote[data-severity="warning"]::before { content: "▲"; color: #b25e00; }
+[data-severity="info"] > strong::before, .lintnote[data-severity="info"]::before { content: "●"; color: #4657d8; }
+.linklike { border: 0; background: none; padding: 0; color: #3446c9; text-decoration: underline; text-underline-offset: 2px; text-align: left; cursor: pointer; font: inherit; }
+.lintmark { margin-left: auto; font-style: normal; font-size: 10px; }
+.lintmark[data-severity="warning"] { color: #b25e00; }
+.lintmark[data-severity="info"] { color: #4657d8; }
+.detail .lintnote { text-transform: none; letter-spacing: 0; font-size: 12px; color: #3d2a0c; background: #fffaf0; border-left: 2px solid #b25e00; padding: 6px 10px; margin: 10px 0 0; }
+.detail .lintnote[data-severity="info"] { border-left-color: #4657d8; color: #26344b; background: #f3f5ff; }
+@media (max-width: 650px) { .lintbox { padding-left: 16px; padding-right: 16px; } }

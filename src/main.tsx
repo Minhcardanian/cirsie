@@ -56,6 +56,7 @@ function Compare({baseline, candidate, result, onClose}: {
       <div><small>OUTPUT TYPES</small><b>{outputText}</b></div>
       <div><small>COMMITMENT</small><b>{String(commitment.before)} → {String(commitment.after)} ({flag(commitment.changed)})</b></div>
       <div><small>PROVENANCE</small><b>{provenanceText}</b></div>
+      <div><small>NEW LINT FINDINGS</small><b>{result.lint.newFindings === null ? 'not run' : result.lint.newFindings.length}</b></div>
     </div>
     {zkir.changed && <p>ZKIR version changed: {zkir.before} → {zkir.after}.</p>}
     {changes.length === 0 && <p>No instruction differences.</p>}
@@ -176,6 +177,14 @@ function App() {
   }
 
   const current = baseline?.instructions[selected];
+  // Strongest finding per instruction, for list markers.
+  const lintRows = useMemo(() => {
+    const rows = new Map<number, string>();
+    for (const {instructionIndex, severity} of baseline?.lint.findings ?? []) {
+      if (Number.isInteger(instructionIndex) && rows.get(instructionIndex!) !== 'warning') rows.set(instructionIndex!, severity);
+    }
+    return rows;
+  }, [baseline]);
   return <>
     <header><div><b>Cirsie</b><small>ZKIR EXPLORER · WEB PREVIEW</small></div>
       <div className="header-actions">
@@ -212,11 +221,24 @@ function App() {
         <span><b>{baseline.summary.inputs.length}</b> inputs</span>
         <span>Commitment {baseline.summary.communicationsCommitment ? 'enabled' : 'disabled'}</span>
         <span>Structural decode {baseline.decoder.status}</span>
+        <span>Lint {baseline.lint.status !== 'complete' ? 'not run' : baseline.lint.findings.length
+          ? `${baseline.lint.counts.warning} warnings · ${baseline.lint.counts.info} notes` : 'clear'}</span>
       </div>
       {baseline.warnings.length > 0 && <details className="warning" open>
         <summary>{baseline.warnings.length} diagnostics · partial structural decode</summary>
         <ul>{baseline.warnings.slice(0, 50).map((warning, index) => <li key={index}>{warning}</li>)}</ul>
         {baseline.warnings.length > 50 && <p>Showing the first 50 diagnostics. Export JSON for the complete list.</p>}
+      </details>}
+      {baseline.lint.findings.length > 0 && <details className="lintbox" open={baseline.lint.counts.warning > 0}>
+        <summary>{baseline.lint.findings.length} lint findings · values that never reach a constraint, assertion, impact or output</summary>
+        <p>Review each one; they are not confirmed bugs.</p>
+        <ul>{baseline.lint.findings.slice(0, 100).map((finding, index) => <li key={index} data-severity={finding.severity}>
+          <strong>{finding.severity === 'warning' ? 'Warning' : 'Note'}</strong>
+          {Number.isInteger(finding.instructionIndex)
+            ? <button className="linklike" onClick={() => setSelected(finding.instructionIndex!)}>{finding.message}</button>
+            : <span>{finding.message}</span>}
+        </li>)}</ul>
+        {baseline.lint.findings.length > 100 && <p>Showing the first 100 findings. Export JSON for the complete list.</p>}
       </details>}
       <div className="layout">
         <aside>
@@ -236,7 +258,11 @@ function App() {
           </div>}
           <div className="list">{filtered.slice(page * pageSize, (page + 1) * pageSize).map(({opcode, index}) =>
             <button aria-current={selected === index ? 'true' : undefined} className={selected === index ? 'active' : ''}
-              key={index} onClick={() => setSelected(index)}><span>{index}</span>{opcode}</button>)}</div>
+              key={index} onClick={() => setSelected(index)}
+              aria-label={lintRows.has(index) ? `#${index} ${opcode}, lint ${lintRows.get(index)}` : undefined}>
+              <span>{index}</span>{opcode}
+              {lintRows.has(index) && <i className="lintmark" data-severity={lintRows.get(index)} aria-hidden="true">
+                {lintRows.get(index) === 'warning' ? '▲' : '●'}</i>}</button>)}</div>
         </aside>
         <section className="graph">
           <div className="graphhead"><h3>Dependency graph</h3><small>
@@ -249,7 +275,9 @@ function App() {
         </section>
         <aside className="detail">
           <h3>Instruction details</h3>
-          {current ? <><b>#{selected} · {current.opcode}</b><pre>{JSON.stringify(current.raw, null, 2)}</pre></>
+          {current ? <><b>#{selected} · {current.opcode}</b>
+            {baseline.lint.findings.filter(finding => finding.instructionIndex === selected).map((finding, index) =>
+              <p key={index} className="lintnote" data-severity={finding.severity}>{finding.message}</p>)}<pre>{JSON.stringify(current.raw, null, 2)}</pre></>
             : <p>No instructions in this circuit.</p>}
           <details><summary>Artifact details</summary>
             <pre>{JSON.stringify({...baseline.artifact, decoder: baseline.decoder.revision}, null, 2)}</pre>
