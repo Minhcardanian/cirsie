@@ -3,6 +3,7 @@
 import {createRequire} from 'node:module';
 import {readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
+import {editorApis} from './vscode-extras.mjs';
 
 const require = createRequire(import.meta.url);
 const Module = require('node:module');
@@ -16,7 +17,8 @@ export function createHost() {
   };
   class EventEmitter { event = () => {}; fire() {} dispose() {} }
   class TreeItem { constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState; } }
-  const uri = file => ({path: file, fsPath: file, toString: () => file});
+  const uri = file => ({scheme: 'file', path: file, fsPath: file, toString: () => file});
+  const editor = editorApis(host);
   const disposable = () => ({dispose() {}});
   const panel = () => ({
     webview: {asWebviewUri: value => value, onDidReceiveMessage: callback => { host.receive = callback; return disposable(); },
@@ -32,7 +34,7 @@ export function createHost() {
   const mock = {
     env: {clipboard: {writeText: async () => {}}},
     EventEmitter, TreeItem, TreeItemCollapsibleState: {None: 0, Collapsed: 1},
-    ProgressLocation: {Notification: 1}, ViewColumn: {Active: 1},
+    ...editor, ViewColumn: {Active: 1},
     Uri: {joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)), parse: uri},
     workspace: {
       getConfiguration: () => ({get: () => 4 * 1024 * 1024}),
@@ -42,6 +44,7 @@ export function createHost() {
         writeFile: async (file, bytes) => host.exported.set(file.path, bytes.toString('utf8')),
       },
       workspaceFolders: undefined,
+      createFileSystemWatcher: editor.createFileSystemWatcher,
       registerTextDocumentContentProvider: (_, value) => { host.provider = value; return disposable(); },
       openTextDocument: async target => {
         host.documents.push({uri: target, content: host.provider.provideTextDocumentContent(target)});

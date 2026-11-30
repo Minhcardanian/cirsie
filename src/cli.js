@@ -17,7 +17,7 @@ Commands
 Options
   --json                         Print machine-readable JSON
   --markdown                     diff: print the Markdown report
-  --fail-on <rules>              lint: warning | info
+  --fail-on <rules>              lint: warning | note (alias info)
                                  diff: comma-separated changes, metadata, lint,
                                  opcode:<name>, instructions:+<n> or instructions:+<n>%
   --direction backward|forward   trace direction (default backward)
@@ -101,8 +101,10 @@ function lintText(analysis) {
   const {lint} = analysis;
   if (lint.status === 'skipped') return `${analysis.artifact.name}: lint skipped because the artifact only partly decoded.`;
   const lines = [`${analysis.artifact.name}: ${plural(lint.counts.warning, 'warning')}, ${plural(lint.counts.info, 'note')}` +
-    ` (${plural(lint.sinks, 'constraint/output sink')})`];
-  for (const finding of lint.findings) lines.push(`  ${finding.severity.padEnd(7)} ${finding.code.padEnd(22)} ${finding.message}`);
+    `, checked against ${plural(lint.sinks, 'sink')} (constraints, assertions, impacts and outputs)`];
+  for (const finding of lint.findings) {
+    lines.push(`  ${(finding.severity === 'info' ? 'note' : finding.severity).padEnd(7)} ${finding.code.padEnd(22)} ${finding.message}`);
+  }
   return lines.join('\n');
 }
 
@@ -164,11 +166,11 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
         return 0;
       }
       case 'lint': {
-        for (const rule of failRules) if (!['warning', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or info, not ${rule}.`);
+        for (const rule of failRules) if (!['warning', 'note', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or note, not ${rule}.`);
         const analysis = await load(args[0]);
         const {lint} = analysis;
         write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
-        const hit = failRules.includes('info') ? lint.findings.length
+        const hit = failRules.includes('info') || failRules.includes('note') ? lint.findings.length
           : failRules.includes('warning') ? lint.counts.warning : 0;
         return hit ? 1 : 0;
       }

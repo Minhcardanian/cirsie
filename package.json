@@ -209,6 +209,11 @@
           "maximum": 16777216,
           "scope": "application",
           "description": "Maximum size in bytes of an imported ZKIR artifact."
+        },
+        "zkirExplorer.autoReload": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reload the baseline and candidate automatically when their files change on disk, for example after recompiling."
         }
       }
     }

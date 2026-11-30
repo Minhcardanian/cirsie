@@ -25,6 +25,8 @@ test('lint exits 1 only when a --fail-on severity is present', async () => {
   assert.equal((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir')).code, 0);
   assert.equal((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir', '--fail-on', 'warning')).code, 1);
   assert.equal((await run('lint', 'public/examples/branching.zkir', '--fail-on', 'info')).code, 0);
+  assert.equal((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir', '--fail-on', 'note')).code, 1);
+  assert.match((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir')).stdout, /^  note    unused_result /m);
   const json = JSON.parse((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir', '--json')).stdout);
   assert.equal(json.findings.length, 5);
   assert.equal((await run('lint', 'x.zkir', '--fail-on', 'loud')).code, 2);

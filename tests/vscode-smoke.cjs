@@ -84,5 +84,34 @@ exports.run = async function () {
   await vscode.commands.executeCommand('zkirExplorer.compare', candidate);
   await until(() => /Instructions: 22 → 5/.test(vscode.window.activeTextEditor?.document.getText() ?? ''),
     'the second comparison should report 22 → 5');
+
+  // A workspace artifact with lint findings: Problems panel, hover, definition and reload on save.
+  const linted = vscode.Uri.joinPath(folder, 'smoke-lint.zkir');
+  const circuit = {version: {major: 3, minor: 1}, do_communications_commitment: false,
+    inputs: [{name: '%a.0', type: 'Scalar<BLS12-381>'}, {name: '%b.1', type: 'Scalar<BLS12-381>'}], outputs: [],
+    instructions: [{op: 'mul', output: '%sq.2', a: '%a.0', b: '%a.0'}, {op: 'constrain_bits', val: '%sq.2', bits: 8}]};
+  const encode = value => Buffer.from(JSON.stringify(value, null, 2), 'utf8');
+  await vscode.workspace.fs.writeFile(linted, encode(circuit));
+  await vscode.commands.executeCommand('zkirExplorer.openFile', linted);
+  const problems = await until(() => {
+    const entries = vscode.languages.getDiagnostics(linted);
+    return entries.length ? entries : undefined;
+  }, 'lint findings should reach the Problems panel');
+  assert.deepEqual(problems.map(entry => [entry.source, entry.code]), [['Cirsie', 'unused_input']]);
+  const editor = await vscode.window.showTextDocument(linted);
+  const source = editor.document.getText();
+  // Inside the %sq.2 that constrain_bits reads.
+  const reader = editor.document.positionAt(source.indexOf('"val": "%sq.2"') + 10);
+  const hovers = await vscode.commands.executeCommand('vscode.executeHoverProvider', linted, reader);
+  const hoverText = hovers.flatMap(hover => hover.contents.map(part => part.value ?? String(part))).join('\n');
+  assert.match(hoverText, /defined by \[#0 mul\]/);
+  const targets = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', linted, reader);
+  const mulLine = editor.document.positionAt(source.indexOf('"op": "mul"')).line;
+  const target = targets[0].range ?? targets[0].targetRange;
+  assert.ok(target.start.line <= mulLine && target.end.line >= mulLine, 'definition should cover the mul instruction');
+  // Using %b.1 clears the finding once the file changes on disk.
+  circuit.instructions.push({op: 'constrain_bits', val: '%b.1', bits: 8});
+  await vscode.workspace.fs.writeFile(linted, encode(circuit));
+  await until(() => vscode.languages.getDiagnostics(linted).length === 0, 'an edit on disk should reload and clear the finding');
   console.log(`Cirsie packaged smoke passed on VS Code ${vscode.version}.`);
 };

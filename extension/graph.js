@@ -99,6 +99,15 @@
       ? `${row?.partial ? 'Selected instruction has incomplete decoding. ' : ''}Partial structural decode. ${circuit.warningCount} diagnostics in the sidebar.`
       : '';
     $('warning').hidden = !$('warning').textContent;
+    const lintNote = $('lint-note');
+    lintNote.replaceChildren();
+    for (const finding of row?.findings ?? []) {
+      const entry = add(lintNote, 'p', '', 'lint-entry');
+      entry.dataset.severity = finding.severity;
+      add(entry, 'strong', finding.severity === 'warning' ? 'Lint warning' : 'Lint note');
+      entry.append(' ' + finding.message);
+    }
+    lintNote.hidden = !row?.findings?.length;
     const note = $('change-note'), counterpart = $('counterpart');
     note.hidden = !row?.change;
     counterpart.hidden = true;
@@ -375,6 +384,7 @@
       if (status === 'partial' && !row.partial) continue;
       if (status === 'decoded' && row.partial) continue;
       if (status === 'changed' && !row.change) continue;
+      if (status === 'lint' && !row.findings) continue;
       if (exact) { if (index !== Number(exact[1])) continue; }
       else if (query && !searchIndex[index].includes(query)) continue;
       matches.push(index);
@@ -467,6 +477,13 @@
       add(button, 'span', String(index), 'list-index');
       add(button, 'span', row.raw.op);
       if (row.partial) add(button, 'span', '!', 'list-warning').setAttribute('aria-hidden', 'true');
+      if (row.findings) {
+        const warning = row.findings.some(finding => finding.severity === 'warning');
+        const marker = add(button, 'span', warning ? '▲' : '●', 'list-lint');
+        marker.dataset.severity = warning ? 'warning' : 'info';
+        marker.setAttribute('aria-hidden', 'true');
+        button.setAttribute('aria-label', `${button.getAttribute('aria-label')}, ${warning ? 'lint warning' : 'lint note'}`);
+      }
       if (row.change) {
         const marker = add(button, 'span', {added: '+', removed: '−', changed: '~'}[row.change], 'list-change');
         marker.dataset.change = row.change;
@@ -486,6 +503,52 @@
     $('page-next').disabled = page >= pages - 1;
   }
 
+  // Lint summary: a header chip that opens a list of every finding, inputs included.
+  function renderLint() {
+    const lint = circuit.lint ?? {status: 'skipped', counts: {warning: 0, info: 0}, findings: []};
+    const chip = $('lint-chip'), panel = $('lint-panel'), list = $('lint-list');
+    const {warning, info} = lint.counts;
+    chip.hidden = false;
+    chip.dataset.state = lint.status !== 'complete' ? 'skipped' : warning ? 'warning' : info ? 'info' : 'clear';
+    chip.textContent = lint.status !== 'complete' ? 'Lint not run'
+      : warning || info ? [warning && `${warning} lint warning${warning === 1 ? '' : 's'}`,
+        info && `${info} note${info === 1 ? '' : 's'}`].filter(Boolean).join(' · ') : 'Lint clear';
+    // aria-disabled keeps the chip focusable, so keyboard and screen reader users can still read its state.
+    chip.setAttribute('aria-disabled', String(!lint.findings.length));
+    chip.title = lint.status !== 'complete' ? 'Lint runs only on a complete decode.'
+      : lint.findings.length ? 'Show lint findings' : 'Every value reaches a constraint, assertion, impact or output.';
+    $('lint-chip-detail').textContent = chip.title;
+    const option = $('lint-option');
+    option.hidden = option.disabled = !lint.findings.some(finding => Number.isInteger(finding.instructionIndex));
+    list.replaceChildren();
+    for (const finding of lint.findings) {
+      const entry = add(list, 'li', '', 'lint-entry');
+      entry.dataset.severity = finding.severity;
+      add(entry, 'strong', finding.severity === 'warning' ? 'Warning' : 'Note');
+      if (Number.isInteger(finding.instructionIndex)) {
+        const button = add(entry, 'button', finding.message, 'lint-jump');
+        button.type = 'button';
+        button.onclick = () => { closeLint(); select(finding.instructionIndex, true); };
+      } else add(entry, 'span', finding.message);
+    }
+    if (!lint.findings.length) closeLint();
+  }
+  function closeLint() {
+    $('lint-panel').hidden = true;
+    $('lint-chip').setAttribute('aria-expanded', 'false');
+  }
+  $('lint-chip').onclick = () => {
+    if ($('lint-chip').getAttribute('aria-disabled') === 'true') return;
+    const open = $('lint-panel').hidden;
+    $('lint-panel').hidden = !open;
+    $('lint-chip').setAttribute('aria-expanded', String(open));
+    if (open) $('lint-panel-title').focus(); else $('lint-chip').focus();
+  };
+  $('lint-close').onclick = () => { closeLint(); $('lint-chip').focus(); };
+  $('lint-panel').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { closeLint(); $('lint-chip').focus(); }
+  });
+
   window.addEventListener('message', ({data: message}) => {
     if (message.type === 'load') {
       circuit = message.circuit;
@@ -497,6 +560,7 @@
       }
       const changedOption = $('changed-option');
       changedOption.hidden = changedOption.disabled = !hasCandidate;
+      renderLint();
       searchIndex = circuit.instructions.map(({raw}, index) => `${index} ${raw.op} ${JSON.stringify(raw)}`.toLowerCase());
       incoming.clear();
       outgoing.clear();
