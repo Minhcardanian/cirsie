@@ -77,8 +77,12 @@ Cirsie lints every artifact it opens. A *sink* is an instruction that binds valu
 | `unused_input` | warning | A circuit input is never read. |
 | `unconstrained_input` | warning | An input is read, but nothing it feeds reaches a sink. A prover could supply any value. |
 | `unconstrained_witness` | warning | A `private_input` never reaches a sink. |
-| `no_effect` | note | An instruction's result is used, but never reaches a sink. |
-| `unused_result` | note | An instruction's result is never used. |
+| `no_effect` | note | An instruction's result is read, but nothing that reads it reaches a sink. |
+| `unused_result` | note | An instruction's result is never read. |
+
+In VS Code, findings and decoder diagnostics appear in the **Problems** panel on the instruction or input they name, under a **Lint** node in the sidebar, and as a chip in the dependency view that opens the full list. **Has lint findings** in the status filter narrows the instruction list. In an open artifact's editor, hovering over an identifier such as `%x.0` shows the instruction that defines it and the instructions that read it, and **Go to Definition** jumps to the defining instruction.
+
+When the baseline or candidate file changes on disk, for example after `compact compile`, Cirsie reloads both and updates the comparison without a dialog. Set `zkirExplorer.autoReload` to `false` to reload manually instead.
 
 Findings are review candidates, not confirmed bugs. Cirsie follows data flow, not arithmetic, so a value that reaches a sink only through a hash or a selector still counts as constrained. When an artifact only partly decodes, the lint does not run, because missing edges would produce false findings. A comparison lists findings that are new in the candidate.
 

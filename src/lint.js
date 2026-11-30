@@ -49,7 +49,7 @@ export function lintAnalysis({instructions, edges, data}) {
         message: `${label} is never read. Check whether the circuit should use it.`});
     } else if (!anchored.has(id)) {
       findings.push({code: 'unconstrained_input', severity: 'warning', input: name, consumers: count,
-        message: `${label} is read, but nothing it feeds reaches ${sinkWords}. A prover could supply any value.`});
+        message: `${label} is read, but nothing it feeds reaches ${sinkWords}. A prover could supply any value. Constrain it or remove it.`});
     }
   });
   for (const row of instructions) {
@@ -58,12 +58,12 @@ export function lintAnalysis({instructions, edges, data}) {
     const count = consumers.get(id) ?? 0;
     if (row.opcode === 'private_input') {
       findings.push({code: 'unconstrained_witness', severity: 'warning', instructionIndex: row.index, consumers: count,
-        message: `Private input #${row.index} never reaches ${sinkWords}. A prover could supply any value.`});
+        message: `Private input #${row.index} never reaches ${sinkWords}. A prover could supply any value. Constrain it or remove it.`});
     } else {
       findings.push({code: count ? 'no_effect' : 'unused_result', severity: 'info', instructionIndex: row.index,
         consumers: count, message: count
-          ? `#${row.index} ${row.opcode} is used, but its result never reaches ${sinkWords}.`
-          : `The result of #${row.index} ${row.opcode} is never used.`});
+          ? `#${row.index} ${row.opcode} feeds ${count} instruction${count === 1 ? '' : 's'}, but none of them reach ${sinkWords}.`
+          : `The result of #${row.index} ${row.opcode} is never read.`});
     }
   }
   const counts = {warning: 0, info: 0};

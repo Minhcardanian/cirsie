@@ -340,3 +340,71 @@ pre { padding: 10px; background: var(--vscode-textCodeBlock-background); border-
 .slice-list { list-style: none; margin: 0; padding: 0 0 0 12px; border-left: 2px solid var(--accent); }
 .slice-node[aria-current="true"] { border-color: var(--accent); box-shadow: inset 2px 0 var(--accent); }
 @media (forced-colors: active) { .slice-list { border-left-color: CanvasText; } .slice-node[aria-current="true"] { border: 2px solid Highlight; } }
+
+/* Lint */
+.lint-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--quiet);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+/* Text stays in the theme foreground; severity colours only borders and markers, which need 3:1, not 4.5:1. */
+.lint-chip[aria-disabled="true"] { cursor: default; }
+.lint-chip[data-state="warning"] { color: var(--vscode-foreground); border-color: var(--vscode-editorWarning-foreground); }
+.lint-chip[data-state="info"] { color: var(--vscode-foreground); border-color: var(--vscode-editorInfo-foreground, var(--accent)); }
+.lint-chip[data-state="warning"]::before, .lint-chip[data-state="info"]::before { content: "▲ "; color: var(--vscode-editorWarning-foreground); }
+.lint-chip[data-state="info"]::before { content: "● "; color: var(--vscode-editorInfo-foreground, var(--accent)); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.lint-chip:focus-visible, .lint-jump:focus-visible, #lint-close:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
+.lint-panel {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.lint-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.lint-panel-header h2 { font-size: 14px; font-weight: 600; }
+#lint-close {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+}
+.lint-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.lint-list .lint-entry { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--border); }
+.lint-entry strong { flex: none; min-width: 56px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.lint-entry strong::before { margin-right: 4px; }
+.lint-entry[data-severity="warning"] strong::before { content: "▲"; color: var(--vscode-editorWarning-foreground); }
+.lint-entry[data-severity="info"] strong::before { content: "●"; color: var(--vscode-editorInfo-foreground, var(--accent)); }
+.lint-jump {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.lint-jump { text-decoration: underline; text-underline-offset: 2px; }
+
+.lint-note { margin-bottom: 12px; }
+.lint-note .lint-entry { margin: 0 0 4px; padding: 4px 10px; border-left: 2px solid currentColor; }
+.lint-note .lint-entry strong { margin-right: 6px; }
+.lint-note .lint-entry[data-severity="warning"] { border-left-color: var(--vscode-editorWarning-foreground); }
+.lint-note .lint-entry[data-severity="info"] { border-left-color: var(--vscode-editorInfo-foreground, var(--accent)); }
+
+.list-lint { font-size: 9px; }
+.list-lint[data-severity="warning"] { color: var(--vscode-editorWarning-foreground); }
+.list-lint[data-severity="info"] { color: var(--vscode-editorInfo-foreground, var(--accent)); }
+
+@media (forced-colors: active) {
+  .lint-chip, .lint-panel, .lint-note .lint-entry { border-color: CanvasText; }
+  .lint-jump { color: LinkText; }
+}

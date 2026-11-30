@@ -3,6 +3,7 @@ import {strict as assert} from 'node:assert';
 import {createRequire} from 'node:module';
 import {readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
+import {editorApis} from './support/vscode-extras.mjs';
 
 const require = createRequire(import.meta.url);
 const Module = require('node:module');
@@ -32,7 +33,7 @@ test('extension opens, compares, exports and restores artifacts', async () => {
   const mock = {
     env: {clipboard: {writeText: async text => {clipboard = text;}}},
     EventEmitter, TreeItem, TreeItemCollapsibleState: {None: 0, Collapsed: 1},
-    ProgressLocation: {Notification: 1}, ViewColumn: {Active: 1},
+    ...editorApis(), ViewColumn: {Active: 1},
     Uri: {joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)), parse: uri},
     workspace: {
       getConfiguration: () => ({get: () => 4 * 1024 * 1024}),

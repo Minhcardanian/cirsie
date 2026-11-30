@@ -42,14 +42,70 @@ async function activate(context) {
   const shortHash = analysis => analysis.artifact.sha256.slice(0, 8);
   const partialSet = analysis => new Set(analysis.diagnostics
     .map(diagnostic => diagnostic.instructionIndex).filter(Number.isInteger));
+  const lintSummary = lint => !lint ? 'Unavailable'
+    : lint.status === 'skipped' ? 'Not run · partial decode'
+      : lint.findings.length ? `${lint.counts.warning} warnings · ${lint.counts.info} notes` : 'No findings';
+
+  // Problems panel: parser diagnostics and lint findings, placed on the instruction or input they name.
+  const problems = vscode.languages.createDiagnosticCollection('cirsie');
+  function problemsFor(analysis) {
+    const {locations = {instructions: [], inputs: []}, summary} = analysis;
+    const range = span => span
+      ? new vscode.Range(span.start.line, span.start.character, span.end.line, span.end.character)
+      : new vscode.Range(0, 0, 0, 1);
+    const inputSpan = name => locations.inputs[summary.inputs.findIndex(input => input?.name === name)];
+    const diagnostic = (span, message, severity, code) => {
+      const entry = new vscode.Diagnostic(range(span), message, severity);
+      entry.source = 'Cirsie';
+      entry.code = code;
+      return entry;
+    };
+    return [
+      ...analysis.diagnostics.map(({instructionIndex, message, code}) => diagnostic(
+        locations.instructions[instructionIndex], message, vscode.DiagnosticSeverity.Warning, code)),
+      ...(analysis.lint?.findings ?? []).map(({instructionIndex, input, message, severity, code}) => diagnostic(
+        Number.isInteger(instructionIndex) ? locations.instructions[instructionIndex] : inputSpan(input), message,
+        severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information, code)),
+    ];
+  }
+  function publishProblems() {
+    problems.clear();
+    for (const [uri, analysis] of [[baseline?.uri, baseline], [candidateResult?.uri, candidateResult?.analysis]]) {
+      if (uri && analysis && !isExample(uri)) problems.set(uri, problemsFor(analysis));
+    }
+  }
+
+  // Reload automatically when a watched artifact changes on disk, for example after `compact compile`.
+  let watchers = [], watchedKey = '', reloadTimer;
+  function watchArtifacts() {
+    const enabled = vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false;
+    const uris = enabled ? [baseline?.uri, candidateResult?.uri]
+      .filter(uri => uri?.scheme === 'file' && !isExample(uri)) : [];
+    const key = uris.map(String).join('|');
+    if (key === watchedKey) return;
+    watchedKey = key;
+    for (const watcher of watchers) watcher.dispose();
+    watchers = uris.map(uri => {
+      const watcher = vscode.workspace.createFileSystemWatcher(
+        new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), path.posix.basename(uri.path)), true, false, true);
+      watcher.onDidChange(() => {
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => { if (baseline) void reload({automatic: true}); }, 400);
+      });
+      return watcher;
+    });
+  }
 
   function refresh() {
     changed.fire();
+    publishProblems();
+    watchArtifacts();
     void vscode.commands.executeCommand('setContext', 'zkirExplorer.hasBaseline', Boolean(baseline));
     void vscode.commands.executeCommand('setContext', 'zkirExplorer.hasCandidate', Boolean(candidateResult));
   }
 
   const exampleUri = example => vscode.Uri.joinPath(context.extensionUri, 'public', 'examples', example.file);
+  const isExample = uri => Object.values(examples).some(example => exampleUri(example).toString() === uri.toString());
 
   function savedBaselineUri(saved) {
     const id = saved.startsWith(examplePrefix) ? saved.slice(examplePrefix.length) : '';
@@ -148,6 +204,7 @@ async function activate(context) {
             `${summary.instructions} instructions${sameName ? ` · ${shortHash(baseline)}` : ''}`),
           item('Instructions', String(instructions.length), instructions.length ? 'instructions' : undefined),
           item('Diagnostics', `${warnings.length} · ${decoder.status}`, warnings.length ? 'diagnostics' : undefined),
+          item('Lint', lintSummary(baseline.lint), baseline.lint?.findings.length ? 'lint' : undefined),
           item('Artifact details', '', 'artifact'),
         ];
         if (candidateResult) {
@@ -190,6 +247,18 @@ async function activate(context) {
               'instruction', row.index), row.index), node.index);
         case 'instruction':
           return instructionDetails(node.index);
+        case 'lint':
+          return pages(baseline.lint.findings, 'lint', finding => {
+            const row = item(finding.message, finding.severity === 'warning' ? 'Warning' : 'Note');
+            row.tooltip = finding.code;
+            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex) : row;
+          }, node.index);
+        case 'clint':
+          return candidateResult ? pages(candidateResult.analysis.lint.findings, 'clint', finding => {
+            const row = item(finding.message, finding.severity === 'warning' ? 'Warning' : 'Note');
+            row.tooltip = finding.code;
+            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex, 'candidate') : row;
+          }, node.index) : [];
         case 'candidate': {
           if (!candidateResult) return [];
           const {analysis, comparison} = candidateResult;
@@ -204,6 +273,8 @@ async function activate(context) {
             item('Changes', `${total} · ${comparison.method}`, total ? 'changes' : undefined),
             item('Diagnostics', `${analysis.warnings.length} · ${analysis.decoder.status}`,
               analysis.warnings.length ? 'cdiagnostics' : undefined),
+            item('Lint', `${lintSummary(analysis.lint)}${comparison.lint?.newFindings?.length
+              ? ` · ${comparison.lint.newFindings.length} new` : ''}`, analysis.lint?.findings.length ? 'clint' : undefined),
             item('Candidate details', '', 'cartifact'),
             clear,
           ];
@@ -275,7 +346,8 @@ async function activate(context) {
         [uri] = chosen;
       }
       const result = await vscode.window.withProgress({
-        location: vscode.ProgressLocation.Notification, title: 'Analyzing ZKIR artifact', cancellable: true,
+        location: reload ? vscode.ProgressLocation.Window : vscode.ProgressLocation.Notification,
+        title: reload ? 'Reloading ZKIR artifact' : 'Analyzing ZKIR artifact', cancellable: !reload,
       }, async (_, token) => {
         const analysis = await readArtifact(uri, isCandidate, token, reference);
         return token.isCancellationRequested ? undefined : analysis;
@@ -305,7 +377,8 @@ async function activate(context) {
       candidateResult = undefined;
       session.notice = hadCandidate
         ? `Comparison cleared because the baseline was ${reload ? 'reloaded' : 'replaced'}.` : '';
-      if (hadCandidate && !restore) vscode.window.showInformationMessage(session.notice);
+      // A reload reloads the candidate next, so only a replaced baseline needs a message.
+      if (hadCandidate && !restore && !reload) vscode.window.showInformationMessage(session.notice);
       refresh();
       if (graph) {
         graph.side = 'baseline';
@@ -349,14 +422,24 @@ async function activate(context) {
     const analysis = analysisFor(side), partial = partialFor(side);
     const {artifact, decoder, instructions, edges} = analysis;
     const changes = changeInfo(side);
+    const lint = analysis.lint ?? {status: 'skipped', findings: [], counts: {warning: 0, info: 0}};
+    const findings = new Map();
+    for (const {instructionIndex, severity, code, message} of lint.findings) {
+      if (!Number.isInteger(instructionIndex)) continue;
+      if (!findings.has(instructionIndex)) findings.set(instructionIndex, []);
+      findings.get(instructionIndex).push({severity, code, message});
+    }
     const describe = source => source && {name: source.artifact.name, version: source.artifact.zkirVersion,
       status: source.decoder.status, hash: shortHash(source)};
     graph.panel.webview.postMessage({type: 'load', name: artifact.name, side, selected: graph.selected[side],
       sides: {baseline: describe(baseline), candidate: describe(candidateResult?.analysis)},
       circuit: {
         version: artifact.zkirVersion, status: decoder.status, warningCount: analysis.diagnostics.length,
+        lint: {status: lint.status, counts: lint.counts, findings: lint.findings.slice(0, 500)
+          .map(({severity, code, message, instructionIndex}) => ({severity, code, message, instructionIndex}))},
         instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions,
-          decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index)})),
+          decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index),
+          ...(findings.has(row.index) ? {findings: findings.get(row.index)} : {})})),
         edges,
       }});
   }
@@ -424,6 +507,8 @@ async function activate(context) {
       <button id="side-candidate" type="button" aria-pressed="false">Candidate</button>
     </div>
     <span id="version"></span><span id="decode-status" class="decode-status"></span>
+    <button id="lint-chip" class="lint-chip" type="button" aria-expanded="false" aria-controls="lint-panel" aria-describedby="lint-chip-detail" hidden></button>
+    <span id="lint-chip-detail" class="visually-hidden"></span>
   </div>
 </header>
 <main class="workbench">
@@ -446,6 +531,7 @@ async function activate(context) {
           <option value="partial">Partial or undecoded</option>
           <option value="decoded">Fully decoded</option>
           <option value="changed" id="changed-option" hidden disabled>Changed in comparison</option>
+          <option value="lint" id="lint-option" hidden disabled>Has lint findings</option>
         </select>
       </div>
     </div>
@@ -460,6 +546,14 @@ async function activate(context) {
     </nav>
   </aside>
   <section class="trace-pane" aria-labelledby="heading">
+    <section id="lint-panel" class="lint-panel" aria-labelledby="lint-panel-title" hidden>
+      <div class="lint-panel-header">
+        <h2 id="lint-panel-title" tabindex="-1">Lint findings</h2>
+        <button id="lint-close" type="button" aria-label="Close lint findings">Close</button>
+      </div>
+      <p class="muted">Values that never reach a constraint, assertion, impact or output. Review each one; they are not confirmed bugs.</p>
+      <ul id="lint-list" class="lint-list"></ul>
+    </section>
     <div class="instruction-bar">
       <h2 id="heading" tabindex="-1">Open a baseline circuit to begin</h2>
       <div class="toolbar" role="group" aria-label="Instruction navigation">
@@ -473,6 +567,7 @@ async function activate(context) {
     <p id="explanation" class="instruction-description" hidden></p>
     <p id="expression" class="expression" hidden></p>
     <p id="warning" class="warning" role="status" hidden></p>
+    <div id="lint-note" class="lint-note" role="status" hidden></div>
     <p id="change-note" class="change-note" role="status" hidden><span id="change-text"></span> <button id="counterpart" type="button" hidden></button></p>
     <div class="trace-controls" role="group" aria-label="Trace">
       <label>Trace <select id="trace-mode" disabled>
@@ -558,8 +653,8 @@ async function activate(context) {
     }
   }
 
-  async function reload() {
-    if (!baseline) return vscode.window.showInformationMessage('Open a baseline circuit first.');
+  async function reload({automatic = false} = {}) {
+    if (!baseline) return automatic ? undefined : vscode.window.showInformationMessage('Open a baseline circuit first.');
     const candidateUri = candidateResult?.uri;
     if (!await load(baseline.uri, {reload: true})) {
       // A failed read leaves the last successful analysis in place. Say so instead of implying it is current.
@@ -644,6 +739,58 @@ async function activate(context) {
     }
   }
 
+  // Hover and go-to-definition for identifiers in a loaded artifact's own editor.
+  const identifierPattern = /%[^\s",\]}]+/;
+  function editorContext(document, position) {
+    if (document.isDirty) return;
+    const key = document.uri.toString();
+    const analysis = baseline?.uri.toString() === key ? baseline
+      : candidateResult?.uri.toString() === key ? candidateResult.analysis : undefined;
+    const range = analysis && document.getWordRangeAtPosition(position, identifierPattern);
+    if (!range) return;
+    const name = document.getText(range);
+    const side = analysis === baseline ? 'baseline' : 'candidate';
+    const inputIndex = analysis.summary.inputs.findIndex(input => input?.name === name);
+    const producer = analysis.instructions.find(row => row.definitions.includes(name));
+    return {analysis, name, range, side, inputIndex, producer};
+  }
+  const hovers = {
+    provideHover(document, position) {
+      const found = editorContext(document, position);
+      if (!found) return;
+      const {analysis, name, range, side, inputIndex, producer} = found;
+      const readers = analysis.instructions.filter(row => row.operands.some(operand => operand.value === name));
+      const link = row => {
+        const argument = encodeURIComponent(JSON.stringify([{side, index: row.index}]));
+        return `[#${row.index} ${row.opcode}](command:zkirExplorer.inspect?${argument})`;
+      };
+      const lines = [];
+      if (inputIndex >= 0) lines.push(`**${name}** · circuit input ${inputIndex} · \`${analysis.summary.inputs[inputIndex].type}\``);
+      else if (producer) lines.push(`**${name}** · defined by ${link(producer)}`);
+      else return;
+      lines.push(readers.length
+        ? `Read by ${readers.slice(0, 8).map(link).join(', ')}${readers.length > 8 ? ` and ${readers.length - 8} more` : ''}`
+        : 'Not read by any instruction.');
+      const findings = (analysis.lint?.findings ?? []).filter(finding => inputIndex >= 0
+        ? finding.input === name : finding.instructionIndex === producer.index);
+      for (const finding of findings) lines.push(`$(warning) ${finding.message}`);
+      const markdown = new vscode.MarkdownString(lines.join('\n\n'), true);
+      markdown.isTrusted = {enabledCommands: ['zkirExplorer.inspect']};
+      return new vscode.Hover(markdown, range);
+    },
+  };
+  const definitions = {
+    provideDefinition(document, position) {
+      const found = editorContext(document, position);
+      if (!found) return;
+      const {analysis, inputIndex, producer} = found;
+      const span = inputIndex >= 0 ? analysis.locations?.inputs[inputIndex]
+        : producer && analysis.locations?.instructions[producer.index];
+      return span && new vscode.Location(document.uri,
+        new vscode.Range(span.start.line, span.start.character, span.end.line, span.end.character));
+    },
+  };
+
   async function loadExample(example) {
     if (await load(exampleUri(example), {selection: example.selection})) openGraph(example.selection);
   }
@@ -651,6 +798,10 @@ async function activate(context) {
   context.subscriptions.push(
     vscode.window.createTreeView('zkirExplorerView', {treeDataProvider: tree, showCollapseAll: true}),
     changed,
+    problems,
+    {dispose: () => { clearTimeout(reloadTimer); for (const watcher of watchers) watcher.dispose(); }},
+    vscode.languages.registerHoverProvider({pattern: '**/*.zkir'}, hovers),
+    vscode.languages.registerDefinitionProvider({pattern: '**/*.zkir'}, definitions),
     vscode.workspace.registerTextDocumentContentProvider('zkir-report', {provideTextDocumentContent: report}),
     vscode.window.registerWebviewPanelSerializer('zkirGraph', {
       async deserializeWebviewPanel(panel, state) {
@@ -661,7 +812,7 @@ async function activate(context) {
     vscode.commands.registerCommand('zkirExplorer.openFile', uri => load(uri)),
     vscode.commands.registerCommand('zkirExplorer.inspect', argument => openGraph(argument)),
     vscode.commands.registerCommand('zkirExplorer.graph', () => openGraph()),
-    vscode.commands.registerCommand('zkirExplorer.reload', reload),
+    vscode.commands.registerCommand('zkirExplorer.reload', () => reload()),
     vscode.commands.registerCommand('zkirExplorer.clearCandidate', clearCandidate),
     vscode.commands.registerCommand('zkirExplorer.switchSide', switchSide),
     vscode.commands.registerCommand('zkirExplorer.inspectChange', inspectChange),
