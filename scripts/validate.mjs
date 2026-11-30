@@ -1,0 +1,141 @@
+// One command that checks everything a change can break, in order of speed.
+// Usage: npm run validate [-- --full] [-- --watch]
+//   --full   also builds the web preview and runs the packaged VS Code smoke test
+//   --watch  re-runs the fast checks whenever src/, extension/, bin/, tests/ or scripts/ change
+import {spawn} from 'node:child_process';
+import {watch} from 'node:fs';
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const args = new Set(process.argv.slice(2));
+const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+
+function run(command, argv, {input, quiet = true} = {}) {
+  return new Promise(resolve => {
+    const child = spawn(command, argv, {cwd: root, stdio: ['pipe', 'pipe', 'pipe']});
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; if (!quiet) process.stdout.write(chunk); });
+    child.stderr.on('data', chunk => { output += chunk; if (!quiet) process.stderr.write(chunk); });
+    child.stdin.end(input ?? '');
+    child.on('close', code => resolve({code, output}));
+  });
+}
+
+const cirsie = (...argv) => run(process.execPath, ['bin/cirsie.mjs', ...argv]);
+
+// Every module the packaged extension loads must be in the VSIX. A missing entry in .vscodeignore
+// only fails at runtime inside VS Code, so check the import graph against the package listing.
+async function packagedImports() {
+  const listed = await run(npx, ['vsce', 'ls', '--no-dependencies']);
+  if (listed.code) return {ok: false, detail: listed.output.trim().split('\n').slice(-3).join(' ')};
+  const files = new Set(listed.output.split('\n').map(line => line.trim()).filter(Boolean));
+  const missing = new Set(), seen = new Set();
+  const queue = ['extension/extension.cjs', 'extension/analyze.cjs', 'extension/graph.js'];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!files.has(file)) { missing.add(file); continue; }
+    const text = await readFile(path.join(root, file), 'utf8');
+    for (const [, specifier] of text.matchAll(/(?:import\s*(?:[^'"]*from\s*)?|import\(|require\()\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      queue.push(path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier)));
+    }
+  }
+  return missing.size ? {ok: false, detail: `missing from VSIX: ${[...missing].join(', ')}`} : {ok: true, detail: `${seen.size} modules`};
+}
+
+const checks = [
+  ['typecheck', () => run(npx, ['tsc', '--noEmit'])],
+  ['unit tests', async () => {
+    const result = await run(process.execPath, ['--test', ...(await testFiles())]);
+    const pass = result.output.match(/# pass (\d+)/)?.[1], fail = result.output.match(/# fail (\d+)/)?.[1];
+    return {...result, detail: `${pass ?? '?'} passed, ${fail ?? '?'} failed`,
+      output: result.code ? result.output.split('\n').filter(line => /^not ok|Error|expected|actual/.test(line)).slice(0, 40).join('\n') : ''};
+  }],
+  ['lint bundled circuits', async () => {
+    for (const file of ['public/examples/baseline.zkir', 'public/examples/changed.zkir', 'public/examples/branching.zkir']) {
+      const result = await cirsie('lint', file, '--fail-on', 'info');
+      if (result.code) return {...result, detail: file};
+    }
+    return {code: 0, detail: 'no findings in compiler output'};
+  }],
+  ['diff gate', async () => {
+    const result = await cirsie('diff', 'public/examples/baseline.zkir', 'public/examples/changed.zkir', '--fail-on', 'opcode:mul');
+    return result.code === 1 && /mul count rose 0 → 1/.test(result.output)
+      ? {code: 0, detail: 'catches the added mul'} : {code: 1, output: result.output, detail: 'gate did not fire'};
+  }],
+  ['MCP handshake', async () => {
+    const messages = [
+      {jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}},
+      {jsonrpc: '2.0', method: 'notifications/initialized'},
+      {jsonrpc: '2.0', id: 2, method: 'tools/list'},
+      {jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'analyze_zkir', arguments: {path: 'public/examples/branching.zkir'}}},
+    ];
+    const served = await run(process.execPath, ['bin/cirsie.mjs', 'mcp'], {input: messages.map(m => JSON.stringify(m)).join('\n') + '\n'});
+    try {
+      const replies = served.output.trim().split('\n').map(line => JSON.parse(line));
+      const tools = replies.find(reply => reply.id === 2).result.tools.length;
+      const instructions = replies.find(reply => reply.id === 3).result.structuredContent.instructions;
+      return {code: tools >= 6 && instructions === 22 ? 0 : 1, detail: `${tools} tools`, output: served.output};
+    } catch (error) {
+      return {code: 1, detail: error.message, output: served.output};
+    }
+  }],
+  ['VSIX contents', async () => {
+    const result = await packagedImports();
+    return {code: result.ok ? 0 : 1, detail: result.detail};
+  }],
+];
+if (args.has('--full')) {
+  checks.push(['web build', () => run(npx, ['vite', 'build'])],
+    ['VS Code smoke', async () => {
+      const result = await run(process.execPath, ['scripts/test-vscode.mjs']);
+      return {...result, detail: result.output.match(/Cirsie packaged smoke passed on VS Code [\d.]+/)?.[0] ?? 'see output',
+        output: result.code ? result.output.split('\n').slice(-30).join('\n') : ''};
+    }]);
+}
+
+async function testFiles() {
+  const {readdir} = await import('node:fs/promises');
+  return (await readdir(path.join(root, 'tests'))).filter(name => name.endsWith('.test.mjs')).sort().map(name => `tests/${name}`);
+}
+
+async function validate() {
+  const started = Date.now();
+  let failed = 0;
+  for (const [name, check] of checks) {
+    const begin = Date.now();
+    const result = await check();
+    const ok = result.code === 0;
+    if (!ok) failed++;
+    const seconds = ((Date.now() - begin) / 1000).toFixed(1).padStart(5);
+    console.log(`${ok ? '✓' : '✗'} ${name.padEnd(22)} ${seconds}s  ${result.detail ?? ''}`);
+    if (!ok && result.output) console.log(result.output.trim().split('\n').map(line => '    ' + line).join('\n'));
+  }
+  console.log(`${failed ? `${failed} check(s) failed` : 'All checks passed'} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  return failed;
+}
+
+if (args.has('--watch')) {
+  let timer, running = false, again = false;
+  const trigger = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (running) { again = true; return; }
+      running = true;
+      console.log(`\n── ${new Date().toLocaleTimeString()} ──`);
+      await validate();
+      running = false;
+      if (again) { again = false; trigger(); }
+    }, 300);
+  };
+  for (const folder of ['src', 'extension', 'bin', 'tests', 'scripts']) {
+    watch(path.join(root, folder), {recursive: true}, (_, file) => { if (file && !/\.(swp|tmp)$|~$/.test(file)) trigger(); });
+  }
+  console.log('Watching src, extension, bin, tests and scripts. Press Ctrl+C to stop.');
+  trigger();
+} else {
+  process.exitCode = await validate() ? 1 : 0;
+}

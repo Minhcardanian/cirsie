@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --test tests/*.test.mjs",
     "package": "vsce package --no-dependencies",
-    "test:vscode": "node scripts/test-vscode.mjs"
+    "test:vscode": "node scripts/test-vscode.mjs",
+    "validate": "node scripts/validate.mjs",
+    "validate:watch": "node scripts/validate.mjs --watch"
   },
   "dependencies": {
     "@xyflow/react": "^13.0.2",
@@ -36,6 +38,9 @@
     "Other"
   ],
   "main": "./extension/extension.cjs",
+  "bin": {
+    "cirsie": "./bin/cirsie.mjs"
+  },
   "activationEvents": [
     "onCommand:zkirExplorer.open",
     "onWebviewPanel:zkirGraph"

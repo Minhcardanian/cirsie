@@ -1,5 +1,7 @@
 import {ArtifactError, checkArtifactSize, limits, parse} from './parser.js';
 import {canonicalJson, compareInstructions} from './compare.js';
+import {lintAnalysis, newFindings} from './lint.js';
+import {locate} from './locate.js';
 
 const schemaVersion = 1;
 
@@ -24,6 +26,8 @@ export async function analyzeArtifact(bytes, name, toolVersion, maxBytes = limit
   const {data, decoder} = parsed;
   return {
     ...parsed,
+    lint: lintAnalysis(parsed),
+    locations: locate(text),
     artifact: {name, sha256, contentSha256, bytes: bytes.byteLength, zkirVersion: `${data.version.major}.${data.version.minor}`,
       compilerVersion: null},
     decoder: {...decoder, name: 'Cirsie structural decoder', version: toolVersion},
@@ -96,14 +100,17 @@ export function compareArtifacts(baseline, candidate) {
   const metadata = compareMetadata(baseline, candidate);
   const metadataMatches = !metadata.version.changed && !metadata.commitment.changed
     && !metadata.inputs.changed && metadata.outputs.changed !== true;
-  return {...result, counts, histogramDelta, coverage: {
+  const added = baseline.lint && candidate.lint ? newFindings(baseline.lint, candidate.lint) : null;
+  const lint = {baseline: baseline.lint?.status ?? 'unavailable', candidate: candidate.lint?.status ?? 'unavailable',
+    newFindings: added};
+  return {...result, counts, histogramDelta, lint, coverage: {
     baseline: baseline.decoder.status, candidate: candidate.decoder.status,
   }, metadata, provenance: compareProvenance(baseline, candidate),
   fieldsMatch: result.changes.length === 0 && metadataMatches};
 }
 
-function artifactEvidence({artifact, decoder, summary, diagnostics}) {
-  return {artifact, decoder, summary, diagnostics};
+function artifactEvidence({artifact, decoder, summary, diagnostics, lint}) {
+  return {artifact, decoder, summary, diagnostics, ...(lint ? {lint} : {})};
 }
 
 export function analysisJson(baseline, candidate, comparison) {
@@ -163,6 +170,21 @@ export function alignmentDescription({method, fallback, sections = {anchors: 0, 
     ? `longest common subsequence between anchors.${anchored}` : 'longest common subsequence';
 }
 
+function lintLines(baseline, candidate, comparison) {
+  const describe = lint => !lint ? 'unavailable'
+    : lint.status === 'skipped' ? 'not run (partial decode)'
+      : `${lint.counts.warning} warnings, ${lint.counts.info} notes`;
+  const lines = [`- Baseline: ${describe(baseline.lint)}`, `- Candidate: ${describe(candidate.lint)}`];
+  const added = comparison.lint?.newFindings;
+  if (added?.length) {
+    lines.push(`- New in candidate (${added.length}):`,
+      ...added.slice(0, 20).map(finding => `  - ${finding.severity}: ${escapeMarkdown(finding.message)}`));
+    if (added.length > 20) lines.push(`  - …and ${added.length - 20} more. The JSON export lists every finding.`);
+  } else if (added) lines.push('- No new findings in the candidate.');
+  return ['## Lint', 'Values that never reach a constraint, assertion, impact or output. These are review candidates, not confirmed bugs.',
+    lines.join('\n')];
+}
+
 export function comparisonMarkdown(baseline, candidate, comparison) {
   const {changes, histogramDelta, counts, fallback} = comparison;
   const detail = changes.slice(0, 100).map(({beforeIndex, afterIndex}) => {
@@ -187,6 +209,7 @@ export function comparisonMarkdown(baseline, candidate, comparison) {
       `- Matched: ${counts.matched} · Added: ${counts.added} · Removed: ${counts.removed} · Positional differences: ${counts.positionalDifferences}`,
     'Matches compare parsed JSON, preserving array order and identifier spelling. Position-based results can include shifted instructions. This structural comparison makes no claim about equivalence or proof cost.',
     ...metadataLines(comparison),
+    ...lintLines(baseline, candidate, comparison),
     '## Opcode counts\n\n| Opcode | Baseline | Candidate | Change |\n| --- | ---: | ---: | ---: |\n' +
       (rows.join('\n') || '| No count changes | | | |') +
       (histogramDelta.length > 100 ? '\n\nShowing the first 100 opcode changes.' : ''),

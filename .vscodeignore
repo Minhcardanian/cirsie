@@ -9,3 +9,5 @@
 !package.json
 !src/schema.js
 !src/analysis.js
+!src/lint.js
+!src/locate.js
