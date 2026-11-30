@@ -1,0 +1,17 @@
+{
+  "version": { "major": 3, "minor": 1 },
+  "do_communications_commitment": false,
+  "inputs": [
+    { "name": "%used.0", "type": "Scalar<BLS12-381>" },
+    { "name": "%unused.1", "type": "Scalar<BLS12-381>" },
+    { "name": "%loose.2", "type": "Scalar<BLS12-381>" }
+  ],
+  "outputs": [],
+  "instructions": [
+    { "op": "private_input", "output": "%secret.3", "type": "Scalar<BLS12-381>" },
+    { "op": "mul", "output": "%sq.4", "a": "%used.0", "b": "%used.0" },
+    { "op": "add", "output": "%dead.5", "a": "%loose.2", "b": "%secret.3" },
+    { "op": "mul", "output": "%dead2.6", "a": "%dead.5", "b": "0x02" },
+    { "op": "constrain_bits", "val": "%sq.4", "bits": 64 }
+  ]
+}

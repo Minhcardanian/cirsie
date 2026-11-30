@@ -66,7 +66,21 @@ After **Compare with Candidate**, the sidebar shows a **Candidate** node with it
 
 Besides instructions, a comparison reports the ZKIR version, ordered input signature, output types and the communications commitment flag. Output types are shown as unavailable, not as empty, for ZKIR versions that do not record them. Indexed ZKIR 2.0 artifacts carry only an input count, so inputs are compared by count. The report also says whether the artifacts are byte-identical, differ only in formatting (same parsed content, different hashes), or differ in content.
 
-The JSON export keeps `schema_version` 1 and adds fields only: `artifact.contentSha256` (SHA-256 of the canonical parsed JSON), `comparison.metadata` (`version`, `commitment`, `inputs`, `outputs`), `comparison.provenance` (`bytesIdentical`, `contentIdentical`, `state`) and `comparison.fieldsMatch`. Existing fields are unchanged.
+The JSON export keeps `schema_version` 1 and adds fields only: `artifact.contentSha256` (SHA-256 of the canonical parsed JSON), `comparison.metadata` (`version`, `commitment`, `inputs`, `outputs`), `comparison.provenance` (`bytesIdentical`, `contentIdentical`, `state`) `comparison.fieldsMatch`, a `lint` object on each artifact and `comparison.lint.newFindings`. Existing fields are unchanged.
+
+### Find values nothing constrains
+
+Cirsie lints every artifact it opens. A *sink* is an instruction that binds values into the proof: a constraint, an assertion, an `impact` or an output. Cirsie walks back from every sink and reports what it never reaches.
+
+| Finding | Severity | Meaning |
+| --- | --- | --- |
+| `unused_input` | warning | A circuit input is never read. |
+| `unconstrained_input` | warning | An input is read, but nothing it feeds reaches a sink. A prover could supply any value. |
+| `unconstrained_witness` | warning | A `private_input` never reaches a sink. |
+| `no_effect` | note | An instruction's result is used, but never reaches a sink. |
+| `unused_result` | note | An instruction's result is never used. |
+
+Findings are review candidates, not confirmed bugs. Cirsie follows data flow, not arithmetic, so a value that reaches a sink only through a hash or a selector still counts as constrained. When an artifact only partly decodes, the lint does not run, because missing edges would produce false findings. A comparison lists findings that are new in the candidate.
 
 ### Inspect a circuit from your own contract
 
@@ -94,6 +108,42 @@ Cirsie decodes data flow with structural rules pinned to upstream revisions. Thi
 
 In ZKIR 2.0, a row after an unknown opcode cannot be resolved because its memory layout is unknown. Those rows keep their raw data, are marked `skipReason: "memory_indeterminate"`, and one `undecoded_after_unknown` diagnostic names the affected range. In ZKIR 3.x an unknown opcode does not stop later rows from decoding. Unresolved operands never create dependency edges.
 
+## Use Cirsie from a terminal, CI or an agent
+
+The analysis runs without VS Code. From a clone, run `node bin/cirsie.mjs`, or `npm link` once and run `cirsie`.
+
+```sh
+cirsie analyze build/zkir/update.zkir
+cirsie lint build/zkir/update.zkir --fail-on warning
+cirsie diff old/update.zkir new/update.zkir --fail-on opcode:ec_mul,instructions:+10%,lint
+cirsie trace build/zkir/update.zkir '#12' --direction backward --depth 3
+```
+
+Every command takes `--json`, and `diff` also takes `--markdown`. The exit code is 0 on success, 1 when a `--fail-on` rule matches, and 2 for usage or input errors. `diff --fail-on` accepts `changes`, `metadata`, `lint`, `opcode:<name>` (the count rose), `instructions:+<n>` and `instructions:+<n>%`. Use it in CI to stop a source change from silently growing a circuit.
+
+### Agent tools (MCP)
+
+`cirsie mcp` serves read-only tools over stdio using the Model Context Protocol. Agents such as Claude Code can then inspect circuits directly:
+
+| Tool | Returns |
+| --- | --- |
+| `analyze_zkir` | Version, inputs, opcode counts, decoder coverage, diagnostics and lint counts |
+| `lint_zkir` | Lint findings, bounded by `limit` |
+| `compare_zkir` | Changes, opcode deltas, signature changes and new lint findings |
+| `trace_zkir` | Backward or forward dependencies from one instruction |
+| `find_instructions` | Instructions by opcode or by an identifier they read or define |
+| `get_instruction` | One instruction with operands, producers, consumers and findings |
+
+Register it with Claude Code from the repository root:
+
+```sh
+claude mcp add cirsie -- node "$PWD/bin/cirsie.mjs" mcp
+```
+
+Relative artifact paths resolve against the server's working directory. Results are capped so a large circuit does not flood the agent's context.
+
+## Reference
+
 ### Browser preview
 
 `npm run dev` serves a browser version at `http://127.0.0.1:5173`. It uses the same analyzer and comparison as the extension. Load the example comparison or open local files, then filter, page and export JSON or Markdown. Files stay in the browser.
@@ -109,10 +159,13 @@ Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`),
 ### Development checks
 
 ```sh
+npm run validate               # typecheck, unit tests, CLI and MCP checks, VSIX contents
+npm run validate -- --full     # also the web build and the packaged VS Code smoke test
+npm run validate:watch         # re-run the fast checks on every save
 npm test
 npm run build
 npm run test:vscode            # packaged VSIX in an isolated profile, current stable VS Code
 npm run test:vscode -- 1.85.0  # the minimum supported VS Code version
 ```
 
-`npm run test:vscode` downloads VS Code into `.vscode-test/`, installs the packaged VSIX into a temporary profile and runs `tests/vscode-smoke.cjs`. On Linux it needs a display. Under WSL, WSLg provides one.
+The VSIX contents check follows every module the extension imports and fails if `.vscodeignore` leaves one out. `npm run test:vscode` downloads VS Code into `.vscode-test/`, installs the packaged VSIX into a temporary profile and runs `tests/vscode-smoke.cjs`. On Linux it needs a display. Under WSL, WSLg provides one.

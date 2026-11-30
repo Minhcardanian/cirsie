@@ -252,6 +252,7 @@ async function activate(context) {
         summary: reference.summary,
         decoder: reference.decoder,
         diagnostics: reference.diagnostics,
+        lint: reference.lint,
       };
     }
     return runWorker(input, token);

@@ -1,0 +1,204 @@
+// Command-line front end for scripts, CI and agents. Every command can print JSON.
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+import {analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
+import {limits} from './parser.js';
+import {trace} from './trace.js';
+
+export const usage = `Usage: cirsie <command> [options]
+
+Commands
+  analyze <file>                 Summarize an artifact
+  lint <file>                    List values that never reach a constraint
+  diff <baseline> <candidate>    Compare two builds
+  trace <file> <#index>          Follow dependencies from one instruction
+  mcp                            Serve these tools to an agent over stdio (Model Context Protocol)
+
+Options
+  --json                         Print machine-readable JSON
+  --markdown                     diff: print the Markdown report
+  --fail-on <rules>              lint: warning | info
+                                 diff: comma-separated changes, metadata, lint,
+                                 opcode:<name>, instructions:+<n> or instructions:+<n>%
+  --direction backward|forward   trace direction (default backward)
+  --depth <n>                    trace depth (default 2)
+  --limit <n>                    trace node limit (default 200)
+  --max-bytes <n>                Largest artifact to read (default ${limits.artifactBytes})
+
+Exit codes: 0 success, 1 a --fail-on rule matched, 2 usage or input error.`;
+
+export class UsageError extends Error {}
+
+export function parseArgs(argv) {
+  const options = {json: false, markdown: false, failOn: [], direction: 'backward', depth: 2, limit: 200,
+    maxBytes: limits.artifactBytes};
+  const positional = [];
+  const integer = (name, value, minimum) => {
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < minimum) throw new UsageError(`${name} needs an integer of at least ${minimum}.`);
+    return number;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const value = () => {
+      if (i + 1 >= argv.length) throw new UsageError(`${arg} needs a value.`);
+      return argv[++i];
+    };
+    if (arg === '--json') options.json = true;
+    else if (arg === '--markdown') options.markdown = true;
+    else if (arg === '--fail-on') options.failOn.push(...value().split(',').map(rule => rule.trim()).filter(Boolean));
+    else if (arg === '--direction') {
+      options.direction = value();
+      if (!['backward', 'forward'].includes(options.direction)) throw new UsageError('--direction is backward or forward.');
+    } else if (arg === '--depth') options.depth = integer('--depth', value(), 1);
+    else if (arg === '--limit') options.limit = integer('--limit', value(), 1);
+    else if (arg === '--max-bytes') options.maxBytes = integer('--max-bytes', value(), 1024);
+    else if (arg === '-h' || arg === '--help') options.help = true;
+    else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
+    else positional.push(arg);
+  }
+  return {command: positional[0], args: positional.slice(1), options};
+}
+
+export async function loadArtifact(file, {cwd = process.cwd(), maxBytes = limits.artifactBytes, version = '0.0.0'} = {}) {
+  const absolute = path.resolve(cwd, file);
+  const bytes = await readFile(absolute);
+  return analyzeArtifact(new Uint8Array(bytes), path.basename(absolute), version, maxBytes);
+}
+
+/** Evaluates --fail-on rules for diff. Returns the rules that matched, each with a reason. */
+export function diffFailures(baseline, candidate, comparison, rules) {
+  const failures = [];
+  for (const rule of rules) {
+    if (rule === 'changes') {
+      if (comparison.changes.length) failures.push(`${comparison.changes.length} instruction differences`);
+    } else if (rule === 'metadata') {
+      const {version, commitment, inputs, outputs} = comparison.metadata;
+      const changed = [version.changed && 'version', commitment.changed && 'commitment flag',
+        inputs.changed && 'inputs', outputs.changed === true && 'output types'].filter(Boolean);
+      if (changed.length) failures.push(`metadata changed: ${changed.join(', ')}`);
+    } else if (rule === 'lint') {
+      const added = comparison.lint?.newFindings;
+      if (added === null || added === undefined) failures.push('lint could not run on both artifacts (partial decode)');
+      else if (added.length) failures.push(`${added.length} new lint findings`);
+    } else if (rule.startsWith('opcode:')) {
+      const opcode = rule.slice(7);
+      const row = comparison.histogramDelta.find(entry => entry.opcode === opcode);
+      if (row && row.delta > 0) failures.push(`${opcode} count rose ${row.before} → ${row.after}`);
+    } else if (/^instructions:\+\d+%?$/.test(rule)) {
+      const before = baseline.summary.instructions, after = candidate.summary.instructions;
+      const amount = Number(rule.slice(14).replace('%', ''));
+      const allowed = rule.endsWith('%') ? before * (1 + amount / 100) : before + amount;
+      if (after > allowed) failures.push(`instructions grew ${before} → ${after}, above ${rule.slice(13)}`);
+    } else throw new UsageError(`Unknown --fail-on rule ${rule}.`);
+  }
+  return failures;
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+function lintText(analysis) {
+  const {lint} = analysis;
+  if (lint.status === 'skipped') return `${analysis.artifact.name}: lint skipped because the artifact only partly decoded.`;
+  const lines = [`${analysis.artifact.name}: ${plural(lint.counts.warning, 'warning')}, ${plural(lint.counts.info, 'note')}` +
+    ` (${plural(lint.sinks, 'constraint/output sink')})`];
+  for (const finding of lint.findings) lines.push(`  ${finding.severity.padEnd(7)} ${finding.code.padEnd(22)} ${finding.message}`);
+  return lines.join('\n');
+}
+
+function analyzeText(analysis) {
+  const {artifact, decoder, summary, lint} = analysis;
+  const top = [...summary.opcodes].sort((a, b) => b.count - a.count).slice(0, 8)
+    .map(({opcode, count}) => `${opcode} ${count}`).join(', ');
+  return [
+    `${artifact.name} · ZKIR ${artifact.zkirVersion} · ${decoder.status} decode`,
+    `  instructions ${summary.instructions} · inputs ${summary.inputs.length} · edges ${analysis.edges.length}`,
+    `  opcodes ${top || 'none'}`,
+    `  diagnostics ${analysis.diagnostics.length}` +
+      ` · lint ${lint.status === 'complete' ? `${lint.counts.warning} warnings, ${lint.counts.info} notes` : 'skipped'}`,
+    `  sha256 ${artifact.sha256}`,
+  ].join('\n');
+}
+
+function diffText(baseline, candidate, comparison) {
+  const {counts, histogramDelta, provenance} = comparison;
+  const lines = [`${baseline.artifact.name} → ${candidate.artifact.name} (${provenance.state})`,
+    `  instructions ${baseline.summary.instructions} → ${candidate.summary.instructions}` +
+      ` · matched ${counts.matched} · added ${counts.added} · removed ${counts.removed} · positional ${counts.positionalDifferences}`];
+  for (const {opcode, before, after, delta} of histogramDelta) lines.push(`  ${opcode} ${before} → ${after} (${delta > 0 ? '+' : ''}${delta})`);
+  const added = comparison.lint.newFindings;
+  if (added?.length) lines.push(`  new lint findings: ${added.length}`, ...added.map(finding => `    ${finding.message}`));
+  return lines.join('\n');
+}
+
+function traceText(analysis, result) {
+  const name = node => node.input !== undefined ? `input ${node.input}` : `#${node.index} ${node.opcode}`;
+  const lines = [`${result.direction} trace from #${result.start} ${analysis.instructions[result.start].opcode}, depth ${result.depth}`];
+  for (const node of result.nodes.slice(1)) lines.push(`${'  '.repeat(node.depth)}${name(node)}`);
+  if (result.truncated) lines.push('  (node limit reached)');
+  if (result.beyondDepth) lines.push(`  ${result.beyondDepth} more beyond depth ${result.depth}`);
+  return lines.join('\n');
+}
+
+export function parseIndex(value) {
+  const index = Number(String(value ?? '').replace(/^#/, ''));
+  if (!Number.isInteger(index) || index < 0) throw new UsageError('Give an instruction number such as #12.');
+  return index;
+}
+
+/** Runs one command. Returns the exit code; never calls process.exit. */
+export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version = '0.0.0', serve} = {}) {
+  const write = text => stdout.write(text.endsWith('\n') ? text : text + '\n');
+  try {
+    const {command, args, options} = parseArgs(argv);
+    if (options.help || !command) { write(usage); return command || options.help ? 0 : 2; }
+    const load = file => {
+      if (!file) throw new UsageError(`${command} needs an artifact path.`);
+      return loadArtifact(file, {cwd, maxBytes: options.maxBytes, version});
+    };
+    const failRules = options.failOn;
+    switch (command) {
+      case 'analyze': {
+        const analysis = await load(args[0]);
+        write(options.json ? analysisJson(analysis) : analyzeText(analysis));
+        return 0;
+      }
+      case 'lint': {
+        for (const rule of failRules) if (!['warning', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or info, not ${rule}.`);
+        const analysis = await load(args[0]);
+        const {lint} = analysis;
+        write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
+        const hit = failRules.includes('info') ? lint.findings.length
+          : failRules.includes('warning') ? lint.counts.warning : 0;
+        return hit ? 1 : 0;
+      }
+      case 'diff': {
+        if (args.length < 2) throw new UsageError('diff needs a baseline and a candidate.');
+        const [baseline, candidate] = await Promise.all([load(args[0]), load(args[1])]);
+        const comparison = compareArtifacts(baseline, candidate);
+        const failures = diffFailures(baseline, candidate, comparison, failRules);
+        if (options.markdown) write(comparisonMarkdown(baseline, candidate, comparison));
+        else if (options.json) write(analysisJson(baseline, candidate, comparison));
+        else write(diffText(baseline, candidate, comparison));
+        for (const failure of failures) stderr.write(`fail-on: ${failure}\n`);
+        return failures.length ? 1 : 0;
+      }
+      case 'trace': {
+        const analysis = await load(args[0]);
+        const result = trace(analysis, parseIndex(args[1]), options);
+        write(options.json ? JSON.stringify(result) : traceText(analysis, result));
+        return 0;
+      }
+      case 'mcp':
+        if (!serve) throw new UsageError('The mcp command is only available from the cirsie executable.');
+        await serve();
+        return 0;
+      default:
+        throw new UsageError(`Unknown command ${command}.`);
+    }
+  } catch (error) {
+    stderr.write(`cirsie: ${error.message}\n`);
+    if (error instanceof UsageError) stderr.write('Run cirsie --help for usage.\n');
+    return 2;
+  }
+}
