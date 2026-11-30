@@ -1,0 +1,13 @@
+{
+  "version": { "major": 2, "minor": 0 },
+  "num_inputs": 2,
+  "do_communications_commitment": false,
+  "instructions": [
+    { "op": "add", "a": 0, "b": 1 },
+    { "op": "assert", "cond": 2 },
+    { "op": "future_op", "x": 0 },
+    { "op": "add", "a": 0, "b": 1 },
+    { "op": "assert", "cond": 3 },
+    { "op": "another_future_op" }
+  ]
+}

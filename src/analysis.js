@@ -1,5 +1,5 @@
 import {ArtifactError, checkArtifactSize, limits, parse} from './parser.js';
-import {compareInstructions} from './compare.js';
+import {canonicalJson, compareInstructions} from './compare.js';
 
 const schemaVersion = 1;
 
@@ -9,6 +9,8 @@ function histogram(instructions) {
   return [...counts.keys()].sort().map(opcode => ({opcode, count: counts.get(opcode)}));
 }
 
+const hex = buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');
+
 export async function analyzeArtifact(bytes, name, toolVersion, maxBytes = limits.artifactBytes, crypto = globalThis.crypto) {
   checkArtifactSize(bytes.byteLength, maxBytes);
   let text;
@@ -16,11 +18,13 @@ export async function analyzeArtifact(bytes, name, toolVersion, maxBytes = limit
   catch { throw new ArtifactError('invalid_input', 'Invalid UTF-8. Save the artifact as UTF-8 JSON.'); }
   const parsed = parse(text, maxBytes);
   const hash = await crypto.subtle.digest('SHA-256', bytes);
-  const sha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  const sha256 = hex(hash);
+  // The parsed value is already valid JSON here; hashing its canonical form ignores whitespace and key order.
+  const contentSha256 = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(JSON.parse(text)))));
   const {data, decoder} = parsed;
   return {
     ...parsed,
-    artifact: {name, sha256, bytes: bytes.byteLength, zkirVersion: `${data.version.major}.${data.version.minor}`,
+    artifact: {name, sha256, contentSha256, bytes: bytes.byteLength, zkirVersion: `${data.version.major}.${data.version.minor}`,
       compilerVersion: null},
     decoder: {...decoder, name: 'Cirsie structural decoder', version: toolVersion},
     summary: {
@@ -31,6 +35,48 @@ export async function analyzeArtifact(bytes, name, toolVersion, maxBytes = limit
       communicationsCommitment: data.do_communications_commitment,
     },
   };
+}
+
+const same = (a, b) => canonicalJson(a) === canonicalJson(b);
+
+function compareInputs(baseline, candidate) {
+  const before = baseline.summary.inputs, after = candidate.summary.inputs;
+  // Indexed (2.0) artifacts carry only an input count, not names or types.
+  if (baseline.artifact.zkirVersion === '2.0' || candidate.artifact.zkirVersion === '2.0') {
+    return {basis: 'count', before: before.length, after: after.length, changed: before.length !== after.length, reordered: false};
+  }
+  const changed = !same(before, after);
+  const key = input => canonicalJson(input);
+  const reordered = changed && before.length === after.length
+    && same(before.map(key).sort(), after.map(key).sort());
+  return {basis: 'signature', before, after, changed, reordered};
+}
+
+function compareOutputs(baseline, candidate) {
+  const before = baseline.summary.outputs, after = candidate.summary.outputs;
+  if (before === null && after === null) return {status: 'unavailable', unavailable: 'both', before, after, changed: null};
+  if (before === null || after === null) {
+    return {status: 'one-side-unavailable', unavailable: before === null ? 'baseline' : 'candidate', before, after, changed: null};
+  }
+  return {status: 'compared', unavailable: null, before, after, changed: !same(before, after)};
+}
+
+export function compareMetadata(baseline, candidate) {
+  const version = {before: baseline.artifact.zkirVersion, after: candidate.artifact.zkirVersion};
+  const commitment = {before: baseline.summary.communicationsCommitment, after: candidate.summary.communicationsCommitment};
+  return {
+    version: {...version, changed: version.before !== version.after},
+    commitment: {...commitment, changed: commitment.before !== commitment.after},
+    inputs: compareInputs(baseline, candidate),
+    outputs: compareOutputs(baseline, candidate),
+  };
+}
+
+function compareProvenance(baseline, candidate) {
+  const bytesIdentical = baseline.artifact.sha256 === candidate.artifact.sha256;
+  const contentIdentical = baseline.artifact.contentSha256 === candidate.artifact.contentSha256;
+  return {bytesIdentical, contentIdentical,
+    state: bytesIdentical ? 'identical-bytes' : contentIdentical ? 'content-identical' : 'content-differs'};
 }
 
 export function compareArtifacts(baseline, candidate) {
@@ -47,9 +93,13 @@ export function compareArtifacts(baseline, candidate) {
     else if (afterIndex === null) counts.removed++;
     else counts.positionalDifferences++;
   }
+  const metadata = compareMetadata(baseline, candidate);
+  const metadataMatches = !metadata.version.changed && !metadata.commitment.changed
+    && !metadata.inputs.changed && metadata.outputs.changed !== true;
   return {...result, counts, histogramDelta, coverage: {
     baseline: baseline.decoder.status, candidate: candidate.decoder.status,
-  }};
+  }, metadata, provenance: compareProvenance(baseline, candidate),
+  fieldsMatch: result.changes.length === 0 && metadataMatches};
 }
 
 function artifactEvidence({artifact, decoder, summary, diagnostics}) {
@@ -79,6 +129,40 @@ const escapeMarkdown = text => String(text).replace(/[\r\n\u2028\u2029]/g, ' ')
 const codeBlock = value => (value ? JSON.stringify(value, null, 2) : '(none)')
   .split('\n').map(line => '    ' + line).join('\n');
 
+const show = value => `\`${escapeMarkdown(canonicalJson(value))}\``;
+
+function metadataLines({metadata, provenance, fieldsMatch}) {
+  const {version, commitment, inputs, outputs} = metadata;
+  const status = changed => (changed ? 'changed' : 'unchanged');
+  const inputLine = inputs.basis === 'count'
+    ? `- Inputs: ${inputs.before} → ${inputs.after} (count only, ${status(inputs.changed)})`
+    : `- Inputs: ${status(inputs.changed)}${inputs.reordered ? ' (reordered)' : ''}` +
+      (inputs.changed ? `\n  - Baseline: ${show(inputs.before)}\n  - Candidate: ${show(inputs.after)}` : '');
+  const outputLine = outputs.status === 'compared'
+    ? `- Output types: ${status(outputs.changed)}` +
+      (outputs.changed ? `\n  - Baseline: ${show(outputs.before)}\n  - Candidate: ${show(outputs.after)}` : '')
+    : `- Output types: unavailable in ${outputs.unavailable} (ZKIR ${outputs.unavailable === 'both' ? 'versions here do' : 'version does'} not record them)` +
+      (outputs.status === 'one-side-unavailable' ? `\n  - ${outputs.unavailable === 'baseline' ? 'Candidate' : 'Baseline'}: ${show(outputs.unavailable === 'baseline' ? outputs.after : outputs.before)}` : '');
+  const provenanceLine = provenance.state === 'identical-bytes' ? 'The artifacts are byte-identical.'
+    : provenance.state === 'content-identical' ? 'Parsed content is identical; only formatting differs, so the artifact hashes differ.'
+      : fieldsMatch ? 'Compared fields match; artifact hashes differ. The artifacts differ in content that this comparison does not inspect.'
+        : null;
+  return ['## Signature and flags', [
+    `- ZKIR version: ${version.before} → ${version.after} (${status(version.changed)})`,
+    `- Communications commitment: ${commitment.before} → ${commitment.after} (${status(commitment.changed)})`,
+    inputLine, outputLine,
+  ].join('\n'), ...(provenanceLine ? [provenanceLine] : [])];
+}
+
+export function alignmentDescription({method, fallback, sections = {anchors: 0, positional: 0}}) {
+  const anchored = sections.anchors ? ` Aligned on ${sections.anchors} instructions that occur once on each side.` : '';
+  if (fallback) {
+    return `approximate: positional fallback (alignment cell limit exceeded) in ${sections.positional} section(s).${anchored}`;
+  }
+  return method === 'anchored'
+    ? `longest common subsequence between anchors.${anchored}` : 'longest common subsequence';
+}
+
 export function comparisonMarkdown(baseline, candidate, comparison) {
   const {changes, histogramDelta, counts, fallback} = comparison;
   const detail = changes.slice(0, 100).map(({beforeIndex, afterIndex}) => {
@@ -99,13 +183,14 @@ export function comparisonMarkdown(baseline, candidate, comparison) {
       `- Candidate SHA-256: \`${candidate.artifact.sha256}\` (${candidate.artifact.bytes} bytes)\n` +
       `- Decoder coverage: ${coverage}\n` +
       `- Cirsie ${baseline.decoder.version}, schema version ${schemaVersion}\n` +
-      `- Comparison: ${fallback ? 'positional fallback (alignment cell limit exceeded)' : 'longest common subsequence'}\n` +
+      `- Comparison: ${alignmentDescription(comparison)}\n` +
       `- Matched: ${counts.matched} · Added: ${counts.added} · Removed: ${counts.removed} · Positional differences: ${counts.positionalDifferences}`,
     'Matches compare parsed JSON, preserving array order and identifier spelling. Position-based results can include shifted instructions. This structural comparison makes no claim about equivalence or proof cost.',
+    ...metadataLines(comparison),
     '## Opcode counts\n\n| Opcode | Baseline | Candidate | Change |\n| --- | ---: | ---: | ---: |\n' +
       (rows.join('\n') || '| No count changes | | | |') +
       (histogramDelta.length > 100 ? '\n\nShowing the first 100 opcode changes.' : ''),
-    `## Changed instructions\n\n${detail.join('\n\n') || 'No differences.'}` +
-      (changes.length > 100 ? '\n\nShowing the first 100 instruction differences.' : ''),
+    `## Changed instructions\n\n${detail.join('\n\n') || 'No instruction differences.'}` +
+      (changes.length > 100 ? `\n\nShowing the first 100 of ${changes.length} instruction differences. The JSON export lists every difference.` : ''),
   ].join('\n\n') + '\n';
 }

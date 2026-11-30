@@ -2,6 +2,7 @@
 node_modules/
 dist/
 coverage/
+.vscode-test/
 *.tsbuildinfo
 
 # Packaged extension and local compiler output
@@ -27,3 +28,5 @@ examples/build-b/
 Thumbs.db
 !tests/fixtures/compact-0.31-zkir-2.0.zkir
 !tests/fixtures/compact-0.31-zkir-3.0.zkir
+# Synthetic fixtures (hand-written, not compiler output)
+!tests/fixtures/synthetic-*.zkir

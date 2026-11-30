@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {ReactFlow, Background, Controls, type Node, type Edge} from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {version} from '../package.json';
-import {analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
+import {alignmentDescription, analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
 import {checkArtifactSize} from './parser.js';
 import './style.css';
 
@@ -23,7 +23,17 @@ function download(filename: string, body: string, type: string) {
 function Compare({baseline, candidate, result, onClose}: {
   baseline: Analysis; candidate: Analysis; result: Comparison; onClose: () => void;
 }) {
-  const {counts, fallback, changes, histogramDelta, coverage} = result;
+  const {counts, fallback, changes, histogramDelta, coverage, metadata, provenance} = result;
+  const changePage = 100;
+  const [changeStart, setChangeStart] = useState(0);
+  const {inputs, outputs, commitment, version: zkir} = metadata;
+  const flag = (changed: boolean | null) => changed === null ? 'not comparable' : changed ? 'changed' : 'unchanged';
+  const inputText = inputs.basis === 'count' ? `${inputs.before} → ${inputs.after} (count only)` : flag(inputs.changed) + (inputs.reordered ? ' (reordered)' : '');
+  const outputText = outputs.status === 'compared' ? flag(outputs.changed)
+    : `unavailable in ${outputs.unavailable}`;
+  const provenanceText = provenance.state === 'identical-bytes' ? 'Byte-identical'
+    : provenance.state === 'content-identical' ? 'Same content, formatting differs'
+      : result.fieldsMatch ? 'Compared fields match; hashes differ' : 'Content differs';
   return <section className="comparison">
     <div className="comparetitle">
       <div><h3>Build comparison</h3><p>{baseline.artifact.name} → {candidate.artifact.name}</p></div>
@@ -34,7 +44,7 @@ function Compare({baseline, candidate, result, onClose}: {
         <button onClick={onClose}>Close comparison</button>
       </div>
     </div>
-    <p>{fallback ? 'Positional fallback. Insertions can shift later instructions.' : 'Longest common subsequence of parsed JSON instructions.'}
+    <p>Alignment: {alignmentDescription(result).replace(/\.?$/, '.')}{fallback ? ' Insertions in those sections can shift later instructions.' : ''}
       {' '}Decoder coverage {coverage.baseline} → {coverage.candidate}.</p>
     <div className="metrics">
       <div><small>INSTRUCTIONS</small><b>{baseline.summary.instructions} → {candidate.summary.instructions}</b></div>
@@ -42,15 +52,26 @@ function Compare({baseline, candidate, result, onClose}: {
       <div><small>MATCHED</small><b>{counts.matched}</b></div>
       <div><small>ADDED / REMOVED</small><b>{counts.added} / {counts.removed}</b></div>
       {fallback && <div><small>POSITIONAL DIFFERENCES</small><b>{counts.positionalDifferences}</b></div>}
+      <div><small>INPUTS</small><b>{inputText}</b></div>
+      <div><small>OUTPUT TYPES</small><b>{outputText}</b></div>
+      <div><small>COMMITMENT</small><b>{String(commitment.before)} → {String(commitment.after)} ({flag(commitment.changed)})</b></div>
+      <div><small>PROVENANCE</small><b>{provenanceText}</b></div>
     </div>
+    {zkir.changed && <p>ZKIR version changed: {zkir.before} → {zkir.after}.</p>}
+    {changes.length === 0 && <p>No instruction differences.</p>}
     <h4>Opcode count changes</h4>
     {histogramDelta.length ? <div className="opcounts">{histogramDelta.slice(0, 100).map(({opcode, before, after, delta}) =>
       <div key={opcode}><code>{opcode}</code><span>{before} → {after}</span><b>{delta > 0 ? '+' : ''}{delta}</b></div>
     )}</div> : <p>No opcode count changes.</p>}
     {histogramDelta.length > 100 && <p>Showing the first 100 opcode changes.</p>}
     <details>
-      <summary>Inspect changes ({changes.length})</summary>
-      {changes.slice(0, 100).map(({beforeIndex, afterIndex}) => {
+      <summary>Inspect instruction changes ({changes.length})</summary>
+      {changes.length > changePage && <nav className="pager" aria-label="Instruction change pages">
+        <button disabled={changeStart === 0} onClick={() => setChangeStart(Math.max(0, changeStart - changePage))}>Previous</button>
+        <span>{changeStart + 1}–{Math.min(changeStart + changePage, changes.length)} of {changes.length}</span>
+        <button disabled={changeStart + changePage >= changes.length} onClick={() => setChangeStart(changeStart + changePage)}>Next</button>
+      </nav>}
+      {changes.slice(changeStart, changeStart + changePage).map(({beforeIndex, afterIndex}) => {
         const before = beforeIndex === null ? undefined : baseline.instructions[beforeIndex].raw;
         const after = afterIndex === null ? undefined : candidate.instructions[afterIndex].raw;
         return <div className="diff" key={`${beforeIndex}:${afterIndex}`}>
@@ -60,7 +81,7 @@ function Compare({baseline, candidate, result, onClose}: {
           <pre>{after ? JSON.stringify(after, null, 2) : '—'}</pre>
         </div>;
       })}
-      {changes.length > 100 && <p>Showing the first 100 instruction differences.</p>}
+
     </details>
   </section>;
 }
@@ -181,7 +202,7 @@ function App() {
         </div>
       </div>
       {compareError && <div className="error" role="alert">{compareError}</div>}
-      {candidate && result && <Compare baseline={baseline} candidate={candidate} result={result} onClose={() => {
+      {candidate && result && <Compare key={`${baseline?.artifact.sha256}:${candidate.artifact.sha256}`} baseline={baseline} candidate={candidate} result={result} onClose={() => {
         candidateRequest.current++;
         setCandidate(undefined);
       }}/>}

@@ -7,7 +7,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "node --test tests/*.test.mjs",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "test:vscode": "node scripts/test-vscode.mjs"
   },
   "dependencies": {
     "@xyflow/react": "^13.0.2",
@@ -17,6 +18,7 @@
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@vscode/test-electron": "3.1.0",
     "@vscode/vsce": "^4.1.1",
     "jsdom": "^29.1.1",
     "typescript": "^5.0.0",
@@ -71,6 +73,22 @@
       {
         "command": "zkirExplorer.exportMarkdown",
         "title": "ZKIR Explorer: Export Comparison Markdown"
+      },
+      {
+        "command": "zkirExplorer.reload",
+        "title": "ZKIR Explorer: Reload Artifacts"
+      },
+      {
+        "command": "zkirExplorer.clearCandidate",
+        "title": "ZKIR Explorer: Clear Candidate"
+      },
+      {
+        "command": "zkirExplorer.switchSide",
+        "title": "ZKIR Explorer: Switch Baseline and Candidate"
+      },
+      {
+        "command": "zkirExplorer.inspectChange",
+        "title": "ZKIR Explorer: Browse Instruction Changes"
       }
     ],
     "viewsContainers": {
@@ -101,17 +119,37 @@
         {
           "command": "zkirExplorer.open",
           "when": "view == zkirExplorerView",
-          "group": "navigation"
+          "group": "navigation@1"
         },
         {
           "command": "zkirExplorer.compare",
-          "when": "view == zkirExplorerView",
-          "group": "navigation"
+          "when": "view == zkirExplorerView && zkirExplorer.hasBaseline",
+          "group": "navigation@2"
         },
         {
           "command": "zkirExplorer.graph",
-          "when": "view == zkirExplorerView",
-          "group": "navigation"
+          "when": "view == zkirExplorerView && zkirExplorer.hasBaseline",
+          "group": "navigation@3"
+        },
+        {
+          "command": "zkirExplorer.reload",
+          "when": "view == zkirExplorerView && zkirExplorer.hasBaseline",
+          "group": "1_session@1"
+        },
+        {
+          "command": "zkirExplorer.inspectChange",
+          "when": "view == zkirExplorerView && zkirExplorer.hasCandidate",
+          "group": "2_compare@1"
+        },
+        {
+          "command": "zkirExplorer.switchSide",
+          "when": "view == zkirExplorerView && zkirExplorer.hasCandidate",
+          "group": "2_compare@2"
+        },
+        {
+          "command": "zkirExplorer.clearCandidate",
+          "when": "view == zkirExplorerView && zkirExplorer.hasCandidate",
+          "group": "2_compare@3"
         }
       ],
       "explorer/context": [
@@ -119,6 +157,40 @@
           "command": "zkirExplorer.openFile",
           "when": "resourceExtname == .zkir",
           "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "zkirExplorer.compare",
+          "when": "zkirExplorer.hasBaseline"
+        },
+        {
+          "command": "zkirExplorer.graph",
+          "when": "zkirExplorer.hasBaseline"
+        },
+        {
+          "command": "zkirExplorer.reload",
+          "when": "zkirExplorer.hasBaseline"
+        },
+        {
+          "command": "zkirExplorer.exportJson",
+          "when": "zkirExplorer.hasBaseline"
+        },
+        {
+          "command": "zkirExplorer.exportMarkdown",
+          "when": "zkirExplorer.hasCandidate"
+        },
+        {
+          "command": "zkirExplorer.clearCandidate",
+          "when": "zkirExplorer.hasCandidate"
+        },
+        {
+          "command": "zkirExplorer.switchSide",
+          "when": "zkirExplorer.hasCandidate"
+        },
+        {
+          "command": "zkirExplorer.inspectChange",
+          "when": "zkirExplorer.hasCandidate"
         }
       ]
     },

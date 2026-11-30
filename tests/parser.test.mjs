@@ -135,3 +135,62 @@ test('decodes the Compact 0.31.0 fixtures with the pinned structural rules', asy
   assert.equal(withSignature.decoder.status, 'complete');
   assert.equal(withSignature.edges[0].field, 'vals');
 });
+
+// Synthetic fixtures are hand-written to exercise decoder edge cases; they are not compiler output.
+const synthetic = async name => parse(await readFile(new URL(`fixtures/synthetic-${name}.zkir`, import.meta.url), 'utf8'));
+
+test('2.0 rows after an unknown opcode are skipped with a structured reason', async () => {
+  const result = await synthetic('2.0-unknown-opcode');
+  assert.deepEqual(result.instructions.map(row => [row.known, row.decoded, row.skipReason ?? null]), [
+    [true, true, null], [true, true, null],
+    [false, false, null],
+    [true, false, 'memory_indeterminate'], [true, false, 'memory_indeterminate'],
+    [false, false, null],
+  ]);
+  const codes = result.diagnostics.map(({code, instructionIndex}) => [code, instructionIndex]);
+  assert.deepEqual(codes, [['unknown_opcode', 2], ['unknown_opcode', 5], ['undecoded_after_unknown', 3]]);
+  assert.match(result.diagnostics.at(-1).message, /Instructions 3–5 were not decoded.*unknown at instruction 2/);
+  assert.equal(result.decoder.decodedInstructions, 2);
+  assert.deepEqual(result.edges.map(edge => edge.target), ['0', '0', '1']);
+  assert.equal(result.instructions[3].raw.op, 'add', 'raw data is preserved on skipped rows');
+});
+
+test('3.x unknown opcodes do not skip later rows or add an aggregate diagnostic', () => {
+  const result = decode({...circuit, instructions: [{op: 'future_op'}, {op: 'assert', cond: '%x'}]});
+  assert.equal(result.instructions[1].decoded, true);
+  assert.equal(result.instructions[1].skipReason, undefined);
+  assert.ok(!result.diagnostics.some(({code}) => code === 'undecoded_after_unknown'));
+});
+
+test('an unknown final 2.0 opcode adds no skipped-run diagnostic', () => {
+  const result = decode({version: {major: 2, minor: 0}, num_inputs: 1, do_communications_commitment: false,
+    instructions: [{op: 'assert', cond: 0}, {op: 'future_op'}]});
+  assert.deepEqual(result.diagnostics.map(({code}) => code), ['unknown_opcode']);
+});
+
+test('multi-output, repeated array operands and optional guards resolve exactly', async () => {
+  const result = await synthetic('3.1-multi-output');
+  assert.equal(result.diagnostics.length, 0);
+  assert.deepEqual(result.instructions[0].definitions, ['%q', '%r']);
+  const hashEdges = result.edges.filter(edge => edge.target === '1').map(({source, label, element}) => [source, label, element]);
+  assert.deepEqual(hashEdges, [['0', '%q', 0], ['0', '%q', 1], ['0', '%r', 2], ['input:%y', '%y', 3]]);
+  const guarded = result.edges.filter(edge => edge.target === '3');
+  assert.deepEqual(guarded.map(({field, source}) => [field, source]), [['guard', '1']]);
+  assert.equal(result.edges.filter(edge => edge.target === '2').length, 0, 'omitted optional guard creates no edge');
+  assert.deepEqual(result.edges.filter(edge => edge.target === '4').map(edge => edge.source), ['2', '3']);
+});
+
+test('future minor versions are rejected without partial decoding', async () => {
+  const text = await readFile(new URL('fixtures/synthetic-future-version.zkir', import.meta.url), 'utf8');
+  assert.throws(() => parse(text), error => error.code === 'unsupported_version');
+});
+
+test('unresolved operands never produce edges in any layout', () => {
+  const named = decode({...circuit, instructions: [{op: 'add', a: '%missing', b: '0x01', output: '%y'}]});
+  assert.deepEqual(named.edges, []);
+  assert.deepEqual(named.diagnostics.map(({code}) => code), ['unresolved_identifier']);
+  const indexed = decode({version: {major: 2, minor: 0}, num_inputs: 1, do_communications_commitment: false,
+    instructions: [{op: 'assert', cond: 7}]});
+  assert.deepEqual(indexed.edges, []);
+  assert.deepEqual(indexed.diagnostics.map(({code}) => code), ['invalid_memory_index']);
+});

@@ -28,3 +28,29 @@
 .detail pre, .diff pre {
   overflow-wrap: anywhere;
 }
+
+/* Comparison metrics wrap at every width. */
+.metrics { flex-wrap: wrap; }
+.metrics > div { flex: 1 1 160px; min-width: 0; }
+.comparetitle, .comparebar { flex-wrap: wrap; gap: 10px; }
+.pager { display: flex; align-items: center; gap: 10px; margin: 10px 0; font-size: 12px; }
+pre { max-width: 100%; overflow: auto; }
+
+@media (max-width: 650px) {
+  header { height: auto; min-height: 64px; flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
+  header small { margin-left: 0; }
+  .header-actions { width: 100%; }
+  .upload, .sample { padding: 8px 12px; }
+  .pipeline { gap: 8px 12px; padding: 12px 16px; font-size: 12px; }
+  .pipeline em { margin-left: 0; }
+  .comparebar, .comparison, .meta, .error, .warning { padding-left: 16px; padding-right: 16px; }
+  .comparetitle .header-actions { width: auto; }
+  .meta span { margin-left: 0; }
+  .layout { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  aside { border-right: 0; border-bottom: 1px solid #e3e8f0; padding: 16px; }
+  .list { max-height: 40vh; overflow: auto; }
+  .graph { height: 420px; }
+  .detail { grid-column: auto; border-left: 0; }
+  .diff { grid-template-columns: minmax(0, 1fr); }
+  .diff pre { max-height: 220px; }
+}

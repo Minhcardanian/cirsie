@@ -66,7 +66,7 @@ function readField(instruction, spec, warn, read) {
 /**
  * @typedef {{field: string, element?: number, value: any, kind: string, issue?: string, producer?: string}} Operand
  * @typedef {{index: number, opcode: string, raw: Record<string, any>, operands: Operand[],
- *   definitions: (string|number)[], known: boolean, decoded?: boolean}} Instruction
+ *   definitions: (string|number)[], known: boolean, decoded?: boolean, skipReason?: string}} Instruction
  */
 
 /** @returns {Instruction} */
@@ -216,10 +216,13 @@ export function parse(text, maxBytes = limits.artifactBytes) {
 
   let memoryAvailable = true;
   let decodedInstructions = 0;
+  let memoryLostAt = -1;
   for (const instruction of instructions) {
     const {index, opcode, known, operands, definitions} = instruction;
-    if (indexed && !known) memoryAvailable = false;
+    if (indexed && !known && memoryAvailable) { memoryAvailable = false; memoryLostAt = index; }
     instruction.decoded = known && (!indexed || memoryAvailable);
+    // A known 2.0 row after an unknown one is intact data whose memory indices cannot be resolved.
+    if (known && !instruction.decoded) instruction.skipReason = 'memory_indeterminate';
     if (!instruction.decoded) continue;
     decodedInstructions++;
     for (const operand of operands) {
@@ -250,6 +253,13 @@ export function parse(text, maxBytes = limits.artifactBytes) {
         memory.push(String(index));
       }
     }
+  }
+
+  if (memoryLostAt >= 0 && memoryLostAt < instructions.length - 1) {
+    const first = memoryLostAt + 1, last = instructions.length - 1;
+    diagnose('undecoded_after_unknown',
+      `Instructions ${first}–${last} were not decoded because the memory layout became unknown at instruction ${memoryLostAt}.`,
+      first);
   }
 
   const warnings = diagnostics.map(({instructionIndex, field, message}) =>

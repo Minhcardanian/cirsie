@@ -33,10 +33,21 @@ function runWorker(input, token) {
 
 async function activate(context) {
   const changed = new vscode.EventEmitter();
-  const reportChanged = new vscode.EventEmitter();
-  const reportUri = vscode.Uri.parse('zkir-report:/Circuit-comparison.md');
   let baseline, candidateResult, graph;
   let baselineRequest = 0, comparisonRequest = 0;
+  // Each comparison gets its own immutable report document, so an open report always matches its artifacts.
+  const session = {generation: 0, notice: '', lastError: ''};
+  const reports = new Map();
+  const reportUri = generation => vscode.Uri.parse(`zkir-report:/Circuit-comparison-${generation}.md`);
+  const shortHash = analysis => analysis.artifact.sha256.slice(0, 8);
+  const partialSet = analysis => new Set(analysis.diagnostics
+    .map(diagnostic => diagnostic.instructionIndex).filter(Number.isInteger));
+
+  function refresh() {
+    changed.fire();
+    void vscode.commands.executeCommand('setContext', 'zkirExplorer.hasBaseline', Boolean(baseline));
+    void vscode.commands.executeCommand('setContext', 'zkirExplorer.hasCandidate', Boolean(candidateResult));
+  }
 
   const exampleUri = example => vscode.Uri.joinPath(context.extensionUri, 'public', 'examples', example.file);
 
@@ -56,8 +67,10 @@ async function activate(context) {
     return node;
   }
 
-  function inspectLink(node, index) {
-    node.command = {command: 'zkirExplorer.inspect', title: 'Inspect instruction', arguments: [Number(index)]};
+  function inspectLink(node, index, side = 'baseline') {
+    // Baseline links keep the original numeric argument. Candidate links name their side.
+    node.command = {command: 'zkirExplorer.inspect', title: 'Inspect instruction',
+      arguments: [side === 'baseline' ? Number(index) : {side, index: Number(index)}]};
     return node;
   }
 
@@ -97,18 +110,54 @@ async function activate(context) {
     return [...rows, inspectLink(item('Inspect raw instruction'), index)];
   }
 
+  function summaryRows(analysis) {
+    const {artifact, decoder, summary} = analysis;
+    return [
+      item('SHA-256', artifact.sha256),
+      item('Size', `${artifact.bytes} bytes`),
+      item('ZKIR version', artifact.zkirVersion),
+      item('Decoder schema revision', decoder.revision),
+      item('Decoded instructions', `${decoder.decodedInstructions} of ${decoder.totalInstructions}`),
+      item('Communications commitment', summary.communicationsCommitment ? 'Enabled' : 'Disabled'),
+    ];
+  }
+
+  function changeRow(change, index) {
+    const {beforeIndex, afterIndex} = change;
+    const candidate = candidateResult.analysis;
+    if (beforeIndex === null) {
+      return inspectLink(item(`+ #${afterIndex} ${candidate.instructions[afterIndex].opcode}`, 'added in candidate'),
+        afterIndex, 'candidate');
+    }
+    const before = baseline.instructions[beforeIndex].opcode;
+    if (afterIndex === null) return inspectLink(item(`− #${beforeIndex} ${before}`, 'removed from baseline'), beforeIndex);
+    return item(`~ #${beforeIndex} ${before} → #${afterIndex} ${candidate.instructions[afterIndex].opcode}`,
+      'differs at this position', 'change', index);
+  }
+
   const tree = {
     onDidChangeTreeData: changed.event,
     getTreeItem(node) { return node; },
     getChildren(node) {
       if (!baseline) return [];
       const {artifact, decoder, summary, instructions, warnings} = baseline;
-      if (!node) return [
-        item(`${artifact.name} · ZKIR ${artifact.zkirVersion}`, `${summary.instructions} instructions`),
-        item('Instructions', String(instructions.length), instructions.length ? 'instructions' : undefined),
-        item('Diagnostics', `${warnings.length} · ${decoder.status}`, warnings.length ? 'diagnostics' : undefined),
-        item('Artifact details', '', 'artifact'),
-      ];
+      if (!node) {
+        const sameName = candidateResult?.analysis.artifact.name === artifact.name;
+        const rows = [
+          item(`${artifact.name} · ZKIR ${artifact.zkirVersion}`,
+            `${summary.instructions} instructions${sameName ? ` · ${shortHash(baseline)}` : ''}`),
+          item('Instructions', String(instructions.length), instructions.length ? 'instructions' : undefined),
+          item('Diagnostics', `${warnings.length} · ${decoder.status}`, warnings.length ? 'diagnostics' : undefined),
+          item('Artifact details', '', 'artifact'),
+        ];
+        if (candidateResult) {
+          const {analysis} = candidateResult;
+          rows.push(item(`Candidate: ${analysis.artifact.name} · ZKIR ${analysis.artifact.zkirVersion}`,
+            `${analysis.summary.instructions} instructions${sameName ? ` · ${shortHash(analysis)}` : ''}`, 'candidate'));
+        }
+        if (session.notice) rows.push(item(session.notice, 'Notice'));
+        return rows;
+      }
       switch (node.kind) {
         case 'artifact':
           return [
@@ -141,6 +190,42 @@ async function activate(context) {
               'instruction', row.index), row.index), node.index);
         case 'instruction':
           return instructionDetails(node.index);
+        case 'candidate': {
+          if (!candidateResult) return [];
+          const {analysis, comparison} = candidateResult;
+          const total = comparison.changes.length;
+          const open = item('Open candidate in graph', analysis.decoder.status);
+          open.command = {command: 'zkirExplorer.inspect', title: 'Open candidate',
+            arguments: [{side: 'candidate', index: 0}]};
+          const clear = item('Clear candidate');
+          clear.command = {command: 'zkirExplorer.clearCandidate', title: 'Clear candidate'};
+          return [
+            open,
+            item('Changes', `${total} · ${comparison.method}`, total ? 'changes' : undefined),
+            item('Diagnostics', `${analysis.warnings.length} · ${analysis.decoder.status}`,
+              analysis.warnings.length ? 'cdiagnostics' : undefined),
+            item('Candidate details', '', 'cartifact'),
+            clear,
+          ];
+        }
+        case 'cartifact':
+          return candidateResult ? summaryRows(candidateResult.analysis) : [];
+        case 'changes':
+          return candidateResult ? pages(candidateResult.comparison.changes, 'changes', changeRow, node.index) : [];
+        case 'change': {
+          const {beforeIndex, afterIndex} = candidateResult?.comparison.changes[node.index] ?? {};
+          if (!Number.isInteger(beforeIndex) || !Number.isInteger(afterIndex)) return [];
+          return [
+            inspectLink(item(`Baseline #${beforeIndex} ${baseline.instructions[beforeIndex].opcode}`), beforeIndex),
+            inspectLink(item(`Candidate #${afterIndex} ${candidateResult.analysis.instructions[afterIndex].opcode}`),
+              afterIndex, 'candidate'),
+          ];
+        }
+        case 'cdiagnostics':
+          return candidateResult ? pages(candidateResult.analysis.warnings, 'cdiagnostics', (warning, index) => {
+            const position = candidateResult.analysis.diagnostics[index].instructionIndex;
+            return position === undefined ? item(warning) : inspectLink(item(warning), position, 'candidate');
+          }, node.index) : [];
         default:
           return [];
       }
@@ -172,8 +257,9 @@ async function activate(context) {
     return runWorker(input, token);
   }
 
-  async function load(uri, {isCandidate = false, restore = false, selection = 0} = {}) {
+  async function load(uri, {isCandidate = false, restore = false, selection = 0, reload = false} = {}) {
     const reference = baseline;
+    session.lastError = '';
     const request = isCandidate ? ++comparisonRequest : ++baselineRequest;
     const current = () => isCandidate ? request === comparisonRequest && reference === baseline
       : request === baselineRequest;
@@ -195,8 +281,13 @@ async function activate(context) {
       });
       if (!result || !current()) return false;
       if (isCandidate) {
-        candidateResult = {...result, uri};
-        reportChanged.fire(reportUri);
+        const generation = ++session.generation;
+        candidateResult = {...result, uri, generation, partialInstructions: partialSet(result.analysis)};
+        reports.set(reportUri(generation).toString(), result.markdown);
+        for (const key of [...reports.keys()].slice(0, Math.max(0, reports.size - 5))) reports.delete(key);
+        session.notice = '';
+        if (graph) publishGraph();
+        refresh();
         return true;
       }
 
@@ -208,17 +299,19 @@ async function activate(context) {
           connections.get(id).push(edge);
         }
       }
-      baseline = {...analysis, uri, connections: {incoming, outgoing},
-        partialInstructions: new Set(analysis.diagnostics
-          .map(diagnostic => diagnostic.instructionIndex).filter(Number.isInteger))};
+      baseline = {...analysis, uri, connections: {incoming, outgoing}, partialInstructions: partialSet(analysis)};
+      const hadCandidate = Boolean(candidateResult);
       candidateResult = undefined;
-      reportChanged.fire(reportUri);
-      changed.fire();
+      session.notice = hadCandidate
+        ? `Comparison cleared because the baseline was ${reload ? 'reloaded' : 'replaced'}.` : '';
+      if (hadCandidate && !restore) vscode.window.showInformationMessage(session.notice);
+      refresh();
       if (graph) {
-        if (!restore) graph.selected = selection;
+        graph.side = 'baseline';
+        if (!restore && !reload) graph.selected.baseline = selection;
         publishGraph();
       }
-      if (!restore) {
+      if (!restore && !reload) {
         const saved = uri.toString();
         const example = Object.entries(examples).find(([, fixture]) => exampleUri(fixture).toString() === saved);
         await context.workspaceState.update('baselineUri', example ? examplePrefix + example[0] : saved);
@@ -226,27 +319,53 @@ async function activate(context) {
       }
       return current();
     } catch (error) {
+      if (current()) session.lastError = error.message;
       if (current()) vscode.window.showErrorMessage(`Could not open ZKIR${restore ? ' saved baseline' : ''}: ${error.message}`);
       return false;
     }
   }
 
+  function changeInfo(side) {
+    const info = new Map();
+    for (const {beforeIndex, afterIndex} of candidateResult?.comparison.changes ?? []) {
+      if (side === 'baseline' && beforeIndex !== null) {
+        info.set(beforeIndex, afterIndex === null ? {change: 'removed'} : {change: 'changed', counterpart: afterIndex});
+      }
+      if (side === 'candidate' && afterIndex !== null) {
+        info.set(afterIndex, beforeIndex === null ? {change: 'added'} : {change: 'changed', counterpart: beforeIndex});
+      }
+    }
+    return info;
+  }
+
+  const analysisFor = side => side === 'candidate' ? candidateResult?.analysis : baseline;
+  const partialFor = side => side === 'candidate' ? candidateResult?.partialInstructions : baseline?.partialInstructions;
+
   function publishGraph() {
     if (!graph?.ready || !baseline) return;
-    const {artifact, decoder, instructions, edges} = baseline;
-    graph.panel.webview.postMessage({type: 'load', name: artifact.name, selected: graph.selected, circuit: {
-      version: artifact.zkirVersion, status: decoder.status, warningCount: baseline.diagnostics.length,
-      instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions, decoded: row.decoded,
-        partial: baseline.partialInstructions.has(row.index) || !row.decoded})),
-      edges,
-    }});
+    if (graph.side === 'candidate' && !candidateResult) graph.side = 'baseline';
+    const {side} = graph;
+    const analysis = analysisFor(side), partial = partialFor(side);
+    const {artifact, decoder, instructions, edges} = analysis;
+    const changes = changeInfo(side);
+    const describe = source => source && {name: source.artifact.name, version: source.artifact.zkirVersion,
+      status: source.decoder.status, hash: shortHash(source)};
+    graph.panel.webview.postMessage({type: 'load', name: artifact.name, side, selected: graph.selected[side],
+      sides: {baseline: describe(baseline), candidate: describe(candidateResult?.analysis)},
+      circuit: {
+        version: artifact.zkirVersion, status: decoder.status, warningCount: analysis.diagnostics.length,
+        instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions,
+          decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index)})),
+        edges,
+      }});
   }
 
   const resourceRoot = vscode.Uri.joinPath(context.extensionUri, 'extension');
   const webOptions = {enableScripts: true, localResourceRoots: [resourceRoot]};
 
-  function setupGraph(panel, selected) {
-    const view = {panel, selected, ready: false};
+  function setupGraph(panel, selected, side = 'baseline') {
+    const view = {panel, side, selected: {baseline: 0, candidate: 0}, ready: false};
+    view.selected[side] = selected;
     graph = view;
     const web = panel.webview;
     web.options = webOptions;
@@ -259,10 +378,20 @@ async function activate(context) {
         view.ready = true;
         publishGraph();
       } else if (message?.type === 'selected' && Number.isInteger(message.index) &&
-                 message.index >= 0 && message.index < (baseline?.instructions.length ?? 0)) {
-        view.selected = message.index;
-      } else if (message?.type === 'copyRaw' && Number.isInteger(message.index) && message.index === view.selected) {
-        const instruction = baseline?.instructions[message.index];
+                 message.index >= 0 && message.index < (analysisFor(view.side)?.instructions.length ?? 0)) {
+        view.selected[view.side] = message.index;
+        // The webview reports a selection only after drawing it, so this marks a completed render.
+        view.rendered = {side: view.side, index: message.index, name: analysisFor(view.side).artifact.name};
+      } else if (message?.type === 'side' && ['baseline', 'candidate'].includes(message.side) &&
+                 analysisFor(message.side)) {
+        view.side = message.side;
+        publishGraph();
+      } else if (message?.type === 'open' && ['baseline', 'candidate'].includes(message.side) &&
+                 Number.isInteger(message.index) && message.index >= 0 &&
+                 message.index < (analysisFor(message.side)?.instructions.length ?? 0)) {
+        openGraph({side: message.side, index: message.index});
+      } else if (message?.type === 'copyRaw' && Number.isInteger(message.index) && message.index === view.selected[view.side]) {
+        const instruction = analysisFor(view.side)?.instructions[message.index];
         if (!instruction) return;
         let ok = false;
         try {
@@ -289,6 +418,10 @@ async function activate(context) {
     <p id="file" class="artifact-name" hidden></p>
   </div>
   <div class="artifact-meta" id="artifact-meta" hidden>
+    <div class="side-switch" id="side-switch" role="group" aria-label="Artifact" hidden>
+      <button id="side-baseline" type="button" aria-pressed="true">Baseline</button>
+      <button id="side-candidate" type="button" aria-pressed="false">Candidate</button>
+    </div>
     <span id="version"></span><span id="decode-status" class="decode-status"></span>
   </div>
 </header>
@@ -298,25 +431,72 @@ async function activate(context) {
       <h2 id="instructions-title">Instructions</h2>
       <span id="list-count" aria-live="polite"></span>
     </div>
-    <div class="search-wrap"><input type="search" id="search" placeholder="Search instructions" aria-label="Search instructions" disabled></div>
+    <div class="search-wrap">
+      <input type="search" id="search" placeholder="Search instructions" aria-label="Search instructions" disabled>
+      <div class="jump-row" role="group" aria-label="Go to instruction number">
+        <input type="text" id="jump" inputmode="numeric" placeholder="#224" aria-label="Instruction number" disabled>
+        <button id="jump-go" type="button" disabled>Go</button>
+      </div>
+      <p id="jump-status" class="muted" role="status"></p>
+      <div class="filter-row">
+        <select id="opcode-filter" aria-label="Filter by opcode" disabled><option value="">All opcodes</option></select>
+        <select id="status-filter" aria-label="Filter by decode status" disabled>
+          <option value="">All decode states</option>
+          <option value="partial">Partial or undecoded</option>
+          <option value="decoded">Fully decoded</option>
+          <option value="changed" id="changed-option" hidden disabled>Changed in comparison</option>
+        </select>
+      </div>
+    </div>
+    <p id="filter-notice" class="filter-notice" role="status" hidden>
+      <span id="filter-notice-text"></span> <button id="reveal" type="button">Show in list</button>
+    </p>
     <div id="list" class="instruction-list"></div>
+    <nav id="pager" class="pager" aria-label="Instruction pages" hidden>
+      <button id="page-prev" type="button" aria-label="Previous page">‹</button>
+      <span id="page-status" aria-live="polite"></span>
+      <button id="page-next" type="button" aria-label="Next page">›</button>
+    </nav>
   </aside>
   <section class="trace-pane" aria-labelledby="heading">
     <div class="instruction-bar">
       <h2 id="heading" tabindex="-1">Open a baseline circuit to begin</h2>
-      <div class="toolbar" aria-label="Instruction navigation">
-        <button id="previous" aria-label="Previous instruction" title="Previous instruction" disabled>←</button>
+      <div class="toolbar" role="group" aria-label="Instruction navigation">
+        <button id="previous-match" aria-label="Previous matching instruction" title="Previous match in the current list" disabled>⇤</button>
+        <button id="previous" aria-label="Previous instruction in file" title="Previous instruction in file order" disabled>←</button>
         <span id="counter" aria-live="polite"></span>
-        <button id="next" aria-label="Next instruction" title="Next instruction" disabled>→</button>
+        <button id="next" aria-label="Next instruction in file" title="Next instruction in file order" disabled>→</button>
+        <button id="next-match" aria-label="Next matching instruction" title="Next match in the current list" disabled>⇥</button>
       </div>
     </div>
     <p id="explanation" class="instruction-description" hidden></p>
     <p id="expression" class="expression" hidden></p>
     <p id="warning" class="warning" role="status" hidden></p>
+    <p id="change-note" class="change-note" role="status" hidden><span id="change-text"></span> <button id="counterpart" type="button" hidden></button></p>
+    <div class="trace-controls" role="group" aria-label="Trace">
+      <label>Trace <select id="trace-mode" disabled>
+        <option value="hop">One hop</option>
+        <option value="backward">Backward slice: what it depends on</option>
+        <option value="forward">Forward slice: what depends on it</option>
+      </select></label>
+      <label id="depth-control" hidden>Depth <select id="trace-depth">
+        <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
+      </select></label>
+    </div>
+    <button id="to-details" class="to-details" type="button" hidden>Go to instruction details ↓</button>
+    <section id="slice" class="slice" aria-labelledby="slice-title" hidden>
+      <div class="slice-header">
+        <h3 id="slice-title" tabindex="-1"></h3>
+        <button id="slice-back" type="button" hidden></button>
+        <button id="slice-recenter" type="button" hidden></button>
+      </div>
+      <p id="slice-summary" class="muted" role="status"></p>
+      <div id="slice-body"></div>
+    </section>
     <div class="trace-board" id="trace-board" hidden><div class="lanes" id="lanes"></div></div>
   </section>
   <aside id="inspector" class="inspector" aria-label="Instruction details" hidden>
-    <div class="pane-header"><h2>Instruction details</h2></div>
+    <div class="pane-header"><h2 id="details-heading" tabindex="-1">Instruction details</h2></div>
     <div class="inspector-switch" role="group" aria-label="Detail view">
       <button id="show-operands" aria-pressed="true" aria-controls="operand-view">Operands</button>
       <button id="show-raw" aria-pressed="false" aria-controls="raw-view">Raw JSON</button>
@@ -333,34 +513,106 @@ async function activate(context) {
 </main><script nonce="${nonce}" src="${script}"></script></body></html>`;
   }
 
-  function openGraph(index = 0) {
+  function parseTarget(argument) {
+    if (Number.isInteger(argument)) return {side: 'baseline', index: argument};
+    if (argument && typeof argument === 'object' && Number.isInteger(argument.index) &&
+        ['baseline', 'candidate'].includes(argument.side)) return {side: argument.side, index: argument.index};
+    return {side: 'baseline', index: 0};
+  }
+
+  function openGraph(argument) {
+    const {side, index: requested} = parseTarget(argument);
     if (!baseline) return vscode.window.showInformationMessage('Open a baseline circuit first.');
+    if (side === 'candidate' && !candidateResult) return vscode.window.showInformationMessage('Open a candidate first.');
+    const count = analysisFor(side).instructions.length;
+    const index = Math.max(0, Math.min(requested, count - 1));
     if (graph) {
-      graph.selected = index;
+      const sameSide = graph.side === side;
+      graph.side = side;
+      graph.selected[side] = index;
       graph.panel.reveal(vscode.ViewColumn.Active);
-      if (graph.ready) graph.panel.webview.postMessage({type: 'select', selected: index});
+      if (graph.ready) {
+        if (sameSide) graph.panel.webview.postMessage({type: 'select', selected: index});
+        else publishGraph();
+      }
       return;
     }
     setupGraph(vscode.window.createWebviewPanel('zkirGraph', 'Circuit dependencies',
-      vscode.ViewColumn.Active, webOptions), index);
+      vscode.ViewColumn.Active, webOptions), index, side);
   }
 
-  function report() {
-    return candidateResult?.markdown ?? '# Circuit comparison\n\nOpen a candidate for the current baseline.\n';
+  function report(uri) {
+    return reports.get(uri.toString())
+      ?? '# Circuit comparison\n\nThis comparison is no longer available. Run Compare with Candidate again.\n';
   }
 
   async function compare(uri) {
     if (!baseline) return vscode.window.showInformationMessage('Open a baseline circuit first.');
     if (!await load(uri, {isCandidate: true})) return;
     try {
-      const document = await vscode.workspace.openTextDocument(reportUri);
+      const document = await vscode.workspace.openTextDocument(reportUri(candidateResult.generation));
       await vscode.window.showTextDocument(document, {preview: true});
     } catch (error) {
       vscode.window.showErrorMessage(`Could not open the comparison report: ${error.message}`);
     }
   }
 
-  async function exportReport(format) {
+  async function reload() {
+    if (!baseline) return vscode.window.showInformationMessage('Open a baseline circuit first.');
+    const candidateUri = candidateResult?.uri;
+    if (!await load(baseline.uri, {reload: true})) {
+      // A failed read leaves the last successful analysis in place. Say so instead of implying it is current.
+      if (session.lastError) {
+        session.notice = 'Reload failed. Showing the last successful analysis.';
+        refresh();
+      }
+      return;
+    }
+    if (candidateUri && !await load(candidateUri, {isCandidate: true, reload: true})) {
+      session.notice = `Comparison cleared. Candidate ${path.posix.basename(candidateUri.path)} could not be reloaded.`;
+      refresh();
+    }
+  }
+
+  function clearCandidate() {
+    if (!candidateResult) return vscode.window.showInformationMessage('There is no candidate to clear.');
+    candidateResult = undefined;
+    session.notice = '';
+    if (graph) {
+      graph.side = 'baseline';
+      publishGraph();
+    }
+    refresh();
+  }
+
+  function switchSide() {
+    if (!candidateResult) return vscode.window.showInformationMessage('Open a candidate first.');
+    openGraph({side: graph?.side === 'candidate' ? 'baseline' : 'candidate', index: graph?.selected[graph.side === 'candidate' ? 'baseline' : 'candidate'] ?? 0});
+  }
+
+  async function inspectChange(argument) {
+    if (argument && typeof argument === 'object') return openGraph(argument);
+    if (!candidateResult) return vscode.window.showInformationMessage('Compare a baseline and candidate first.');
+    const {changes} = candidateResult.comparison;
+    if (!changes.length) return vscode.window.showInformationMessage('The comparison has no instruction differences.');
+    const candidate = candidateResult.analysis;
+    const choices = changes.slice(0, 1000).map(({beforeIndex, afterIndex}) => {
+      if (beforeIndex === null) return {label: `+ #${afterIndex} ${candidate.instructions[afterIndex].opcode}`,
+        description: 'added in candidate', target: {side: 'candidate', index: afterIndex}};
+      const before = baseline.instructions[beforeIndex].opcode;
+      if (afterIndex === null) return {label: `− #${beforeIndex} ${before}`, description: 'removed from baseline',
+        target: {side: 'baseline', index: beforeIndex}};
+      return {label: `~ #${beforeIndex} ${before} → #${afterIndex} ${candidate.instructions[afterIndex].opcode}`,
+        description: 'differs at this position', target: {side: 'baseline', index: beforeIndex}};
+    });
+    const picked = await vscode.window.showQuickPick(choices, {
+      placeHolder: changes.length > 1000 ? 'Showing the first 1,000 of ' + changes.length + ' changes' : 'Choose a changed instruction',
+    });
+    if (picked) openGraph(picked.target);
+  }
+
+  // A Uri argument skips the save dialog, for automation and keybindings.
+  async function exportReport(format, destination) {
     if (!baseline || (format === 'md' && !candidateResult)) {
       return vscode.window.showInformationMessage(format === 'md'
         ? 'Compare a baseline and candidate first.' : 'Open a baseline circuit first.');
@@ -371,7 +623,7 @@ async function activate(context) {
     const filters = markdown ? {Markdown: ['md']} : {JSON: ['json']};
     try {
       const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
-      const target = await vscode.window.showSaveDialog({
+      const target = destination && typeof destination.path === 'string' ? destination : await vscode.window.showSaveDialog({
         defaultUri: folder ? vscode.Uri.joinPath(folder, filename) : undefined,
         filters, saveLabel: `Export ${filename}`,
       });
@@ -397,10 +649,8 @@ async function activate(context) {
 
   context.subscriptions.push(
     vscode.window.createTreeView('zkirExplorerView', {treeDataProvider: tree, showCollapseAll: true}),
-    changed, reportChanged,
-    vscode.workspace.registerTextDocumentContentProvider('zkir-report', {
-      onDidChange: reportChanged.event, provideTextDocumentContent: report,
-    }),
+    changed,
+    vscode.workspace.registerTextDocumentContentProvider('zkir-report', {provideTextDocumentContent: report}),
     vscode.window.registerWebviewPanelSerializer('zkirGraph', {
       async deserializeWebviewPanel(panel, state) {
         setupGraph(panel, Number.isInteger(state?.selected) && state.selected >= 0 ? state.selected : 0);
@@ -408,17 +658,31 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand('zkirExplorer.open', () => load()),
     vscode.commands.registerCommand('zkirExplorer.openFile', uri => load(uri)),
-    vscode.commands.registerCommand('zkirExplorer.inspect', index => openGraph(index)),
+    vscode.commands.registerCommand('zkirExplorer.inspect', argument => openGraph(argument)),
     vscode.commands.registerCommand('zkirExplorer.graph', () => openGraph()),
+    vscode.commands.registerCommand('zkirExplorer.reload', reload),
+    vscode.commands.registerCommand('zkirExplorer.clearCandidate', clearCandidate),
+    vscode.commands.registerCommand('zkirExplorer.switchSide', switchSide),
+    vscode.commands.registerCommand('zkirExplorer.inspectChange', inspectChange),
     vscode.commands.registerCommand('zkirExplorer.compare', compare),
-    vscode.commands.registerCommand('zkirExplorer.exportJson', () => exportReport('json')),
-    vscode.commands.registerCommand('zkirExplorer.exportMarkdown', () => exportReport('md')),
+    vscode.commands.registerCommand('zkirExplorer.exportJson', destination => exportReport('json', destination)),
+    vscode.commands.registerCommand('zkirExplorer.exportMarkdown', destination => exportReport('md', destination)),
     vscode.commands.registerCommand('zkirExplorer.examples', () => loadExample(examples.baseline)),
     vscode.commands.registerCommand('zkirExplorer.complexExample', () => loadExample(examples.branching)),
   );
 
   const saved = context.workspaceState.get('baselineUri');
   if (saved) await load(savedBaselineUri(saved), {restore: true});
+
+  // Read-only state for the packaged smoke test. It exposes names and indexes, never artifact contents.
+  return {
+    snapshot: () => ({
+      baseline: baseline?.artifact.name, candidate: candidateResult?.analysis.artifact.name,
+      notice: session.notice,
+      graph: graph && {ready: graph.ready, side: graph.side, selected: {...graph.selected},
+        rendered: graph.rendered && {...graph.rendered}},
+    }),
+  };
 }
 
 module.exports = {activate};

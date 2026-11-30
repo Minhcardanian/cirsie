@@ -41,6 +41,32 @@ In VS Code, open the Command Palette and run **Extensions: Install from VSIX…*
 
 1. Run **ZKIR Explorer: Load Example Baseline**. Select **#0 add** and follow its consumer **#2 impact** in the dependency graph.
 2. Run **ZKIR Explorer: Compare with Candidate** and choose `public/examples/changed.zkir`. The report should show **4 → 5 instructions** and **`mul` 0 → 1**.
+3. Run **ZKIR Explorer: Load Complex Example** for a 22-instruction circuit with branching data flow. It opens at **#3 add**, which reads two producers and is read by three consumers. **#10** reads the same value twice, so its card lists both operand links.
+
+### Find and trace an instruction
+
+The dependency view lists 200 instructions per page. Use the page buttons to reach the rest, or type an instruction number such as `#224` in the **Instruction number** box and press Enter. Typing `#224` in the search box also matches that exact instruction. Filter by opcode or decode state. When the selected instruction is hidden by a filter, the list says so and **Show in list** clears the filters. **←** and **→** move in file order. **⇤** and **⇥** move between matches in the current list.
+
+The trace shows the values an instruction **reads from** and the instructions that **read** its value. Lanes with more than 40 connections, and instructions with more than 40 operands, have **Show more** buttons. In a narrow editor the lanes stack on one rail. **Go to instruction details** jumps past a long trace.
+
+### Compare two builds
+
+After **Compare with Candidate**, the sidebar shows a **Candidate** node with its diagnostics, details and a **Changes** list. Select a change to open that instruction on its side. Added instructions exist only in the candidate and removed ones only in the baseline. Use the **Baseline** and **Candidate** switch in the dependency view, or **ZKIR Explorer: Switch Baseline and Candidate**. Each side keeps its own selection. **ZKIR Explorer: Browse Instruction Changes** lists changes in a picker.
+
+- **ZKIR Explorer: Reload Artifacts** reads both files again. If the baseline cannot be read, the last successful analysis stays and the sidebar says so. If only the candidate fails, the comparison is cleared with a notice.
+- Opening a different baseline clears the comparison and shows a notice.
+- **ZKIR Explorer: Clear Candidate** removes the comparison.
+- Each comparison opens its own read-only report, so an older report tab keeps its contents.
+
+### Export evidence
+
+**ZKIR Explorer: Export Analysis JSON** writes the baseline, and the candidate and comparison when present. **ZKIR Explorer: Export Comparison Markdown** writes the report. Both export the artifacts selected when the command started, even if another file loads while the save dialog is open. Both commands also accept a target URI argument, which skips the dialog.
+
+### What a comparison checks
+
+Besides instructions, a comparison reports the ZKIR version, ordered input signature, output types and the communications commitment flag. Output types are shown as unavailable, not as empty, for ZKIR versions that do not record them. Indexed ZKIR 2.0 artifacts carry only an input count, so inputs are compared by count. The report also says whether the artifacts are byte-identical, differ only in formatting (same parsed content, different hashes), or differ in content.
+
+The JSON export keeps `schema_version` 1 and adds fields only: `artifact.contentSha256` (SHA-256 of the canonical parsed JSON), `comparison.metadata` (`version`, `commitment`, `inputs`, `outputs`), `comparison.provenance` (`bytesIdentical`, `contentIdentical`, `state`) and `comparison.fieldsMatch`. Existing fields are unchanged.
 
 ### Inspect a circuit from your own contract
 
@@ -53,9 +79,40 @@ compact compile +0.36.1 --skip-zk path/to/contract.compact ./build
 
 Open the relevant `build/zkir/<circuit>.zkir` file. The `--skip-zk` option emits the circuit artifacts while skipping key generation.
 
+### Decoder coverage
+
+Cirsie decodes data flow with structural rules pinned to upstream revisions. This is structural coverage, not authoritative validation: it is not the Ledger type checker, a proof verifier, or a semantic equivalence check.
+
+| Layout | Opcodes | Upstream revision |
+| --- | ---: | --- |
+| ZKIR 2.0 (indexed memory) | 26 | `9da0b63cde` |
+| ZKIR 3.0, no output signature | 25 | `b5d3e965a1` |
+| ZKIR 3.0 with `outputs` signature | 34 | `9c54da5569` |
+| ZKIR 3.1 | 47 | `446c7fecc6` |
+
+`tests/fixtures/schema-reference.json` records each layout's opcodes, operand fields, definition fields (or 2.0 memory slots) and metadata fields. `npm test` fails if `src/schema.js` drifts from it. After a reviewed schema change, regenerate it with `node scripts/update-schema-reference.mjs`. The reference detects accidental drift; confirm intentional changes against the upstream revision. Behavior that is deliberately not validated is listed under `intentionallyNotValidated` in the same file.
+
+In ZKIR 2.0, a row after an unknown opcode cannot be resolved because its memory layout is unknown. Those rows keep their raw data, are marked `skipReason: "memory_indeterminate"`, and one `undecoded_after_unknown` diagnostic names the affected range. In ZKIR 3.x an unknown opcode does not stop later rows from decoding. Unresolved operands never create dependency edges.
+
+### Browser preview
+
+`npm run dev` serves a browser version at `http://127.0.0.1:5173`. It uses the same analyzer and comparison as the extension. Load the example comparison or open local files, then filter, page and export JSON or Markdown. Files stay in the browser.
+
+### Limits
+
+Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`), with at most 20,000 instructions and 60,000 dependency edges. Comparison matches exact parsed instructions, so a renamed identifier appears as a removal and an addition. Matching first takes the common prefix and suffix. The rest gets an exact longest common subsequence while it fits a 2,000,000-cell budget. Beyond that, instructions that occur once on each side anchor the alignment, and each section between anchors is aligned exactly. A section that still exceeds the budget is compared by position, and the report marks the result approximate. The Markdown report lists the first 100 differences with the total. The JSON export and the sidebar list all of them.
+
+### Performance
+
+`node scripts/benchmark.mjs --chrome <path-to-chrome-headless-shell>` measures analysis, comparison, the worker round trip and webview rendering. On an AMD Ryzen 7 5800H with Node 22, a 10,000-instruction artifact took 364 ms in the analysis worker and 95 ms to render in the dependency view, and a 19,999-instruction artifact took 653 ms and 116 ms. Selection took under 5 ms at the 95th percentile in every case. These are reference figures, not guarantees. The transfer of the analysis into a VS Code webview was not measured separately.
+
 ### Development checks
 
 ```sh
 npm test
 npm run build
+npm run test:vscode            # packaged VSIX in an isolated profile, current stable VS Code
+npm run test:vscode -- 1.85.0  # the minimum supported VS Code version
 ```
+
+`npm run test:vscode` downloads VS Code into `.vscode-test/`, installs the packaged VSIX into a temporary profile and runs `tests/vscode-smoke.cjs`. On Linux it needs a display. Under WSL, WSLg provides one.
