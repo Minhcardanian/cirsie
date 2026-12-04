@@ -1,6 +1,7 @@
 import {ArtifactError, checkArtifactSize, limits, parse} from './parser.js';
 import {canonicalJson, compareInstructions} from './compare.js';
 import {lintAnalysis, newFindings} from './lint.js';
+import {describeSelector} from './config.js';
 import {locate} from './locate.js';
 
 const schemaVersion = 1;
@@ -100,9 +101,14 @@ export function compareArtifacts(baseline, candidate) {
   const metadata = compareMetadata(baseline, candidate);
   const metadataMatches = !metadata.version.changed && !metadata.commitment.changed
     && !metadata.inputs.changed && metadata.outputs.changed !== true;
-  const added = baseline.lint && candidate.lint ? newFindings(baseline.lint, candidate.lint, baseline.data.instructions, candidate.data.instructions) : null;
+  const diffLint = (before, after) => before && after
+    ? newFindings(before, after, baseline.data.instructions, candidate.data.instructions) : null;
+  const structural = lint => lint?.allFindings ? {...lint, findings: lint.allFindings} : lint;
   const lint = {baseline: baseline.lint?.status ?? 'unavailable', candidate: candidate.lint?.status ?? 'unavailable',
-    newFindings: added};
+    newFindings: diffLint(baseline.lint, candidate.lint)};
+  if (baseline.lint?.allFindings || candidate.lint?.allFindings) {
+    lint.newStructuralFindings = diffLint(structural(baseline.lint), structural(candidate.lint));
+  }
   return {...result, counts, histogramDelta, lint, coverage: {
     baseline: baseline.decoder.status, candidate: candidate.decoder.status,
   }, metadata, provenance: compareProvenance(baseline, candidate),
@@ -110,6 +116,10 @@ export function compareArtifacts(baseline, candidate) {
 }
 
 function artifactEvidence({artifact, decoder, summary, diagnostics, lint}) {
+  if (lint?.allFindings) {
+    const {allFindings, allCounts, findings, counts, ...other} = lint;
+    lint = {...other, findings: allFindings, counts: allCounts, activeFindings: findings, activeCounts: counts};
+  }
   return {artifact, decoder, summary, diagnostics, ...(lint ? {lint} : {})};
 }
 
@@ -123,7 +133,10 @@ export function analysisJson(baseline, candidate, comparison) {
   if (candidate && comparison) {
     result.candidate = {...artifactEvidence(candidate), instructions: candidate.instructions,
       graph: {edges: candidate.edges, omittedCount: 0}};
-    result.comparison = comparison;
+    if (comparison.lint && 'newStructuralFindings' in comparison.lint) {
+      const {newStructuralFindings, newFindings, ...other} = comparison.lint;
+      result.comparison = {...comparison, lint: {...other, newFindings: newStructuralFindings, newActiveFindings: newFindings}};
+    } else result.comparison = comparison;
   }
   return JSON.stringify(result) + '\n';
 }
@@ -173,8 +186,13 @@ export function alignmentDescription({method, fallback, sections = {anchors: 0, 
 function lintLines(baseline, candidate, comparison) {
   const describe = lint => !lint ? 'unavailable'
     : lint.status === 'skipped' ? 'not run (partial decode)'
-      : `${lint.counts.warning} warnings, ${lint.counts.info} notes`;
+      : `${lint.counts.warning} warnings, ${lint.counts.info} notes` + (lint.accepted?.length ? `, ${lint.accepted.length} accepted` : '');
   const lines = [`- Baseline: ${describe(baseline.lint)}`, `- Candidate: ${describe(candidate.lint)}`];
+  const unmatched = candidate.lint?.unmatched ?? [];
+  for (const entry of unmatched.slice(0, 20)) {
+    lines.push(`- No match in ${escapeMarkdown(candidate.artifact.name)} for ${escapeMarkdown(describeSelector(entry))}.`);
+  }
+  if (unmatched.length > 20) lines.push(`- ${unmatched.length - 20} more unmatched entries are in the JSON report.`);
   const added = comparison.lint?.newFindings;
   if (added?.length) {
     lines.push(`- New in candidate (${added.length}):`,

@@ -510,13 +510,14 @@
     const {warning, info} = lint.counts;
     chip.hidden = false;
     chip.dataset.state = lint.status !== 'complete' ? 'skipped' : warning ? 'warning' : info ? 'info' : 'clear';
-    chip.textContent = lint.status !== 'complete' ? 'Lint not run'
-      : warning || info ? [warning && `${warning} lint warning${warning === 1 ? '' : 's'}`,
-        info && `${info} note${info === 1 ? '' : 's'}`].filter(Boolean).join(' · ') : 'Lint clear';
+    const labels = [warning && `${warning} lint warning${warning === 1 ? '' : 's'}`,
+      info && `${info} note${info === 1 ? '' : 's'}`, lint.acceptedCount && `${lint.acceptedCount} accepted`].filter(Boolean);
+    chip.textContent = lint.status !== 'complete' ? 'Lint not run' : labels.join(' · ') || 'Lint clear';
     // aria-disabled keeps the chip focusable, so keyboard and screen reader users can still read its state.
     chip.setAttribute('aria-disabled', String(!lint.findings.length));
     chip.title = lint.status !== 'complete' ? 'Lint runs only on a complete decode.'
-      : lint.findings.length ? 'Show lint findings' : 'Every value reaches a constraint, assertion, impact or output.';
+      : lint.findings.length ? 'Show lint findings' : lint.acceptedCount ? 'Expand Lint in the Circuit Inspector to read the reasons.'
+        : 'Every value reaches a constraint, assertion, impact or output.';
     $('lint-chip-detail').textContent = chip.title;
     const option = $('lint-option');
     option.hidden = option.disabled = !lint.findings.some(finding => Number.isInteger(finding.instructionIndex));

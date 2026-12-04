@@ -86,7 +86,9 @@ exports.run = async function () {
     'the second comparison should report 22 → 5');
 
   // A workspace artifact with lint findings: Problems panel, hover, definition and reload on save.
-  const linted = vscode.Uri.joinPath(folder, 'smoke-lint.zkir');
+  const build = vscode.Uri.joinPath(folder, 'build');
+  await vscode.workspace.fs.createDirectory(build);
+  const linted = vscode.Uri.joinPath(build, 'smoke-lint.zkir');
   const circuit = {version: {major: 3, minor: 1}, do_communications_commitment: false,
     inputs: [{name: '%a.0', type: 'Scalar<BLS12-381>'}, {name: '%b.1', type: 'Scalar<BLS12-381>'}], outputs: [],
     instructions: [{op: 'mul', output: '%sq.2', a: '%a.0', b: '%a.0'}, {op: 'constrain_bits', val: '%sq.2', bits: 8}]};
@@ -109,6 +111,25 @@ exports.run = async function () {
   const mulLine = editor.document.positionAt(source.indexOf('"op": "mul"')).line;
   const target = targets[0].range ?? targets[0].targetRange;
   assert.ok(target.start.line <= mulLine && target.end.line >= mulLine, 'definition should cover the mul instruction');
+  const policy = vscode.Uri.joinPath(folder, '.cirsie.json');
+  const keep = {code: 'unused_input', input: '%b.1', reason: 'Reserved input slot'};
+  const stale = {code: 'unused_result', instruction: 99, reason: 'Former calculation'};
+  await vscode.workspace.fs.writeFile(policy, encode({ignore: [keep, stale]}));
+  await until(() => vscode.languages.getDiagnostics(linted).length === 0 &&
+    vscode.languages.getDiagnostics(policy).some(d => d.source === 'Cirsie' && /smoke-lint\.zkir/.test(d.message)),
+  'creating a root config should accept the build finding and warn about its unmatched entry');
+  await vscode.commands.executeCommand('zkirExplorer.exportJson', exported);
+  const configured = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(exported)).toString('utf8'));
+  assert.equal(configured.baseline.lint.accepted[0].reason, keep.reason);
+  assert.equal(configured.baseline.lint.unmatched[0].instruction, stale.instruction);
+  await vscode.workspace.fs.writeFile(policy, encode({ignore: []}));
+  await until(() => vscode.languages.getDiagnostics(linted).some(d => d.code === 'unused_input') &&
+    !vscode.languages.getDiagnostics(policy).some(d => d.source === 'Cirsie'), 'editing the config should restore the finding');
+  await vscode.workspace.fs.writeFile(policy, encode({ignore: [keep]}));
+  await until(() => !vscode.languages.getDiagnostics(linted).some(d => d.source === 'Cirsie'), 'the updated rule should be applied');
+  await vscode.workspace.fs.delete(policy);
+  await until(() => vscode.languages.getDiagnostics(linted).some(d => d.code === 'unused_input'),
+    'deleting the config should restore the finding');
   // Using %b.1 clears the finding once the file changes on disk.
   circuit.instructions.push({op: 'constrain_bits', val: '%b.1', bits: 8});
   await vscode.workspace.fs.writeFile(linted, encode(circuit));

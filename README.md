@@ -164,7 +164,7 @@ jobs:
           dir=$(mktemp -d .cirsie-baseline-XXXXXXXX)
           git show "$BASE_SHA:artifacts/update.zkir" > "$dir/update.zkir"
           echo "path=$dir/update.zkir" >> "$GITHUB_OUTPUT"
-      - uses: Minhcardanian/cirsie@main
+      - uses: Minhcardanian/cirsie@48a18db38722768bbab31105631c516a5960d7b3
         with:
           baseline: ${{ steps.baseline.outputs.path }}
           candidate: artifacts/update.zkir
@@ -172,9 +172,25 @@ jobs:
           upload-code-scanning: 'false'
 ```
 
-Pin the Cirsie action to the reviewed commit for your project. The default gate fails on a new lint finding or instruction growth above 5%. Each comparison adds Markdown to the job summary and uploads both Markdown and SARIF as a workflow artifact, including when a rule matches. Give each comparison a unique `report-name`. For code scanning on a trusted branch, grant the job `security-events: write` and enable `upload-code-scanning`. PR annotations require the reported lines to be in the checked-in diff. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
+This pin provides the SARIF gate. For project acceptances, pin a reviewed commit containing the **Accept a reviewed finding** section below. The default gate fails on a new lint finding or instruction growth above 5%. Each comparison adds Markdown to the job summary and uploads both Markdown and SARIF as a workflow artifact, including when a rule matches. Give each comparison a unique `report-name`. For code scanning on a trusted branch, grant the job `security-events: write` and enable `upload-code-scanning`. PR annotations require the reported lines to be in the checked-in diff. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
 Use `cirsie lint candidate.zkir --sarif` or `cirsie diff baseline.zkir candidate.zkir --sarif` locally. SARIF 2.1.0 uses each lint code as its rule ID. Locations use artifact paths relative to the working directory. ZKIR 2.0 inputs are recorded as a count, so input findings identify the file. A diff includes every candidate finding and marks it new or unchanged when both sides decode completely. Partial decodes add a tool notification. Gate failures also go to stderr and preserve the CLI exit status. [SARIF schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json)
+
+### Accept a reviewed finding
+
+Place `.cirsie.json` in the project directory where you run Cirsie or start its MCP server. VS Code reads the file in each artifact's workspace folder, or beside a standalone artifact. Reloading picks up config changes. The auto-reload setting also covers creation and deletion of the config.
+
+```json
+{
+  "ignore": [
+    {"code": "unused_input", "input": "%second.1", "reason": "This build keeps the second hardware channel for interface compatibility."}
+  ]
+}
+```
+
+Use an exact, case-sensitive code and a nonblank reason. A numeric `instruction` selects a zero-based row. An `input` selects a declared name or the position as a string in ZKIR 2.0. Without either selector, an entry accepts every finding of that code in the project. A matching subject-specific entry supplies the reason ahead of a code-wide entry. Instruction indexes can shift after recompilation.
+
+The CLI and the editor count active findings. Accepted reasons appear under **Lint** in the Circuit Inspector, in `lint --json`, in the MCP lint tool and in SARIF external suppressions. The comparison gate fails on new **active** findings. Reports label entries that match nothing in the artifact being reviewed. A partial decode cannot establish whether an entry has gone stale. The version 1 evidence export keeps all structural findings and adds active findings, counts and accepted reasons. The browser preview reads only files selected in the browser and does not discover a workspace config.
 
 ### Agent tools (MCP)
 

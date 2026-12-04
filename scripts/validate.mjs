@@ -4,7 +4,8 @@
 //   --watch  re-runs the fast checks whenever src/, extension/, bin/, tests/ or scripts/ change
 import {spawn} from 'node:child_process';
 import {watch} from 'node:fs';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -12,9 +13,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
 const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 
-function run(command, argv, {input, quiet = true} = {}) {
+function run(command, argv, {input, quiet = true, cwd = root} = {}) {
   return new Promise(resolve => {
-    const child = spawn(command, argv, {cwd: root, stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn(command, argv, {cwd, stdio: ['pipe', 'pipe', 'pipe']});
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; if (!quiet) process.stdout.write(chunk); });
     child.stderr.on('data', chunk => { output += chunk; if (!quiet) process.stderr.write(chunk); });
@@ -79,6 +80,25 @@ const checks = [
       if (!checked.valid || log.runs[0].results.length !== 5) return {code: 1, output: checked.errors.join('\n') || 'Missing findings'};
     }
     return {code: 0, detail: 'lint and diff match the OASIS 2.1.0 schema'};
+  }],
+  ['accepted findings', async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'cirsie-accept-'));
+    try {
+      const codes = ['unused_input', 'unconstrained_input', 'unconstrained_witness', 'no_effect', 'unused_result'];
+      const ignore = codes.map(code => ({code, reason: 'Reference fixture'}));
+      await writeFile(path.join(cwd, '.cirsie.json'), JSON.stringify({ignore}));
+      const report = await run(process.execPath, [path.join(root, 'bin/cirsie.mjs'), 'diff',
+        path.join(root, 'public/examples/baseline.zkir'), path.join(root, 'tests/fixtures/synthetic-3.1-lint.zkir'),
+        '--sarif', '--fail-on', 'lint'], {cwd});
+      if (report.code) return report;
+      const log = JSON.parse(report.output);
+      const {Validator} = await import('jsonschema');
+      const schema = JSON.parse(await readFile(path.join(root, 'tests/sarif/sarif-schema-2.1.0.json'), 'utf8'));
+      const results = log.runs[0].results;
+      return {code: new Validator().validate(log, schema).valid && results.length === 5 &&
+        results.every(r => r.suppressions?.[0]?.justification === 'Reference fixture') ? 0 : 1,
+        detail: 'five reasoned suppressions, passing diff gate'};
+    } finally { await rm(cwd, {recursive: true, force: true}); }
   }],
   ['MCP handshake', async () => {
     const messages = [
