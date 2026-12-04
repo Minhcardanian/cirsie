@@ -1245,6 +1245,463 @@
           ]
         }
       }
+    },
+    "3.2": {
+      "revision": "7a51b3385bbf4bce3604df87a7c70867c9ab43c0",
+      "source": "https://github.com/midnightntwrk/midnight-zkir/blob/7a51b3385bbf4bce3604df87a7c70867c9ab43c0/zkir/src/ir.rs",
+      "instructions": {
+        "encode": {
+          "operands": [
+            "input"
+          ],
+          "definitions": [
+            "outputs[]"
+          ],
+          "metadata": []
+        },
+        "assert": {
+          "operands": [
+            "cond"
+          ],
+          "definitions": [],
+          "metadata": []
+        },
+        "cond_select": {
+          "operands": [
+            "bit",
+            "a",
+            "b"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "constrain_bits": {
+          "operands": [
+            "val"
+          ],
+          "definitions": [],
+          "metadata": [
+            "bits"
+          ]
+        },
+        "constrain_eq": {
+          "operands": [
+            "a",
+            "b"
+          ],
+          "definitions": [],
+          "metadata": []
+        },
+        "constrain_to_boolean": {
+          "operands": [
+            "val"
+          ],
+          "definitions": [],
+          "metadata": []
+        },
+        "copy": {
+          "operands": [
+            "val"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "impact": {
+          "operands": [
+            "guard",
+            "inputs[]"
+          ],
+          "definitions": [],
+          "metadata": []
+        },
+        "ec_mul": {
+          "operands": [
+            "a",
+            "scalar"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "ec_mul_generator": {
+          "operands": [
+            "scalar"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "hash_to_curve": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "into_coordinates": {
+          "operands": [
+            "point"
+          ],
+          "definitions": [
+            "outputs[2]"
+          ],
+          "metadata": []
+        },
+        "from_coordinates": {
+          "operands": [
+            "inputs[2]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "into_bytes32": {
+          "operands": [
+            "input"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "from_bytes32": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "type"
+          ]
+        },
+        "reverse_bytes": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "bytes32_into_low_high": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "outputs[2]"
+          ],
+          "metadata": []
+        },
+        "bytes32_from_low_high": {
+          "operands": [
+            "inputs[2]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "div_mod_power_of_two": {
+          "operands": [
+            "val"
+          ],
+          "definitions": [
+            "outputs[]"
+          ],
+          "metadata": [
+            "bits"
+          ]
+        },
+        "reconstitute_field": {
+          "operands": [
+            "divisor",
+            "modulus"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "bits"
+          ]
+        },
+        "transient_hash": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "persistent_hash": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "alignment"
+          ]
+        },
+        "keccak256": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "alignment"
+          ]
+        },
+        "test_eq": {
+          "operands": [
+            "a",
+            "b"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "add": {
+          "operands": [
+            "a",
+            "b"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "mul": {
+          "operands": [
+            "a",
+            "b"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "neg": {
+          "operands": [
+            "a"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "inv": {
+          "operands": [
+            "a"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "not": {
+          "operands": [
+            "a"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "less_than": {
+          "operands": [
+            "a",
+            "b"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "bits"
+          ]
+        },
+        "jubjub_scalar_from_native": {
+          "operands": [
+            "native"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "public_input": {
+          "operands": [
+            "guard?"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "type"
+          ]
+        },
+        "private_input": {
+          "operands": [
+            "guard?"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "type"
+          ]
+        },
+        "output": {
+          "operands": [
+            "vals[]"
+          ],
+          "definitions": [],
+          "metadata": []
+        },
+        "slice": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "start",
+            "len"
+          ]
+        },
+        "nth": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "index"
+          ]
+        },
+        "concat": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "load_constant": {
+          "operands": [],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "type",
+            "encoding"
+          ]
+        },
+        "sha512": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "alignment"
+          ]
+        },
+        "and": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "or": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "xor": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "to_bytes": {
+          "operands": [
+            "input"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "from_bytes": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "type"
+          ]
+        },
+        "reverse": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": []
+        },
+        "bytes_into_natives": {
+          "operands": [
+            "bytes"
+          ],
+          "definitions": [
+            "outputs[]"
+          ],
+          "metadata": []
+        },
+        "bytes_from_natives": {
+          "operands": [
+            "inputs[]"
+          ],
+          "definitions": [
+            "output"
+          ],
+          "metadata": [
+            "len"
+          ]
+        }
+      }
     }
   }
 }

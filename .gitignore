@@ -30,3 +30,5 @@ Thumbs.db
 !tests/fixtures/compact-0.31-zkir-3.0.zkir
 # Synthetic fixtures (hand-written, not compiler output)
 !tests/fixtures/synthetic-*.zkir
+# Four hand-authored instructions from the upstream stable 3.2 type-inference test
+!tests/fixtures/upstream-3.2-types.zkir

@@ -12,7 +12,7 @@ Cirsie lets you inspect and compare Midnight circuit artifacts in VS Code. It re
 Compact source (.compact) → Compact compiler → circuit artifact (.zkir)
 ```
 
-Cirsie opens the text artifact at the end of this pipeline. The bundled artifacts use ZKIR 3.1 and were compiled with Compact 0.36.1. Cirsie recognizes ZKIR 2.0, 3.0, and 3.1 with partial opcode coverage. [Compact 0.36 release notes](https://docs.midnight.network/relnotes/compact/toolchain-0.36.0)
+Cirsie opens the text artifact at the end of this pipeline. The bundled artifacts use ZKIR 3.1 and were compiled with Compact 0.36.1. Cirsie recognizes ZKIR 2.0, 3.0, 3.1 and 3.2 with partial opcode coverage. [Compact 0.36 release notes](https://docs.midnight.network/relnotes/compact/toolchain-0.36.0)
 
 ## Why use Cirsie?
 
@@ -131,10 +131,16 @@ Cirsie decodes data flow with structural rules pinned to upstream revisions. Thi
 | ZKIR 3.0, no output signature | 25 | `b5d3e965a1` |
 | ZKIR 3.0 with `outputs` signature | 34 | `9c54da5569` |
 | ZKIR 3.1 | 47 | `446c7fecc6` |
+| ZKIR 3.2 | 47 | `7a51b3385b` |
 
 `tests/fixtures/schema-reference.json` records each layout's opcodes, operand fields, definition fields (or 2.0 memory slots) and metadata fields. `npm test` fails if `src/schema.js` drifts from it. After a reviewed schema change, regenerate it with `node scripts/update-schema-reference.mjs`. The reference detects accidental drift; confirm intentional changes against the upstream revision. Behavior that is deliberately not validated is listed under `intentionallyNotValidated` in the same file.
 
 In ZKIR 2.0, a row after an unknown opcode cannot be resolved because its memory layout is unknown. Those rows keep their raw data, are marked `skipReason: "memory_indeterminate"`, and one `undecoded_after_unknown` diagnostic names the affected range. In ZKIR 3.x an unknown opcode does not stop later rows from decoding. Unresolved operands never create dependency edges.
+
+The stable ZKIR 3.2.1 library accepts the 3.2 document label with the same 47 instruction layouts as the 3.1 pin. The upstream four-instruction example exercises the new label. Unrecognized future versions fail explicitly. [Stable ZKIR changelog](https://github.com/midnightntwrk/midnight-zkir/blob/7a51b3385bbf4bce3604df87a7c70867c9ab43c0/CHANGELOG.md) · [Fixture provenance](tests/fixtures/UPSTREAM.md)
+
+The **Upstream ZKIR schema** workflow checks the upstream `main` and `zkir-v3` branches each Monday at 05:23 UTC. Each branch is compared to its own reviewed revision. A changed opcode, field or serialization shape opens a review issue. Repeated observations of the same drift reuse that issue. A network failure or unreadable Rust definition fails the check. Run `node scripts/watch-upstream-schema.mjs zkir-v3` for a read-only comparison. Changes inside referenced types and serializer implementations require separate review.
+
 
 ## Use Cirsie from a terminal, CI or an agent
 

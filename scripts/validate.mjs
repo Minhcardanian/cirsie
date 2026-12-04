@@ -128,6 +128,10 @@ const checks = [
     const result = await run(process.execPath, ['scripts/check-plugin.mjs', ...(args.has('--full') ? ['--install'] : [])]);
     return {...result, detail: result.code ? 'see output' : result.output.trim()};
   }],
+  ['upstream schema watcher', async () => {
+    const result = await run(process.execPath, ['--test', 'tests/upstream-schema.test.mjs', 'tests/upstream-watch.test.mjs']);
+    return {...result, detail: result.code ? 'see output' : 'Rust schema, drift, failure and issue scenarios passed'};
+  }],
   ['VSIX contents', async () => {
     const result = await packagedImports();
     return {code: result.ok ? 0 : 1, detail: result.detail};

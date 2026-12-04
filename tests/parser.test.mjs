@@ -36,7 +36,7 @@ test('routes output operands by serialized ZKIR minor version', () => {
 
 test('labels malformed files, unsupported versions and oversize workloads', async () => {
   assert.throws(() => parse('{'), {code: 'invalid_input'});
-  assert.throws(() => decode({...circuit, version: {major: 3, minor: 2}}), {code: 'unsupported_version'});
+  assert.throws(() => decode({...circuit, version: {major: 3, minor: 3}}), {code: 'unsupported_version'});
   assert.throws(() => parse('é'.repeat(30), 40), {code: 'limit_exceeded'});
   assert.throws(() => decode({version: {major: 2, minor: 0}, num_inputs: 1_000_000,
     do_communications_commitment: false, instructions: []}), {code: 'limit_exceeded'});
@@ -193,4 +193,16 @@ test('unresolved operands never produce edges in any layout', () => {
     instructions: [{op: 'assert', cond: 7}]});
   assert.deepEqual(indexed.edges, []);
   assert.deepEqual(indexed.diagnostics.map(({code}) => code), ['invalid_memory_index']);
+});
+
+test('decodes the stable upstream 3.2 instruction example and requires its output signature', async () => {
+  const file = new URL('fixtures/upstream-3.2-types.zkir', import.meta.url);
+  const artifact = JSON.parse(await readFile(file, 'utf8'));
+  const result = decode(artifact);
+  assert.equal(result.decoder.status, 'complete');
+  assert.equal(result.decoder.revision, '7a51b3385bbf4bce3604df87a7c70867c9ab43c0');
+  assert.deepEqual(result.instructions.map(row => row.opcode), ['load_constant', 'ec_mul_generator', 'from_coordinates', 'keccak256']);
+  assert.deepEqual(result.edges.map(e => [e.source, e.target]), [['0', '1'], ['input:%x', '2'], ['input:%x', '2'], ['input:%x', '3']]);
+  delete artifact.outputs;
+  assert.throws(() => decode(artifact), {code: 'invalid_input'});
 });

@@ -5,6 +5,7 @@ const layouts = {
   '3.0': {schema: schemas['3.0']},
   '3.0+outputs': {schema: signatureSchema30},
   '3.1': {schema: schemas['3.1']},
+  '3.2': {schema: schemas['3.2']},
 };
 
 // Hand-maintained: behavior the decoder deliberately does not provide for any layout.
