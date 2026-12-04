@@ -41,3 +41,40 @@ jobs:
       contents: read
       security-events: write
     steps: *review
+
+  accepted-findings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: cirsie
+          persist-credentials: false
+      - name: Prepare a policy for the labeled circuit
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          const candidate = JSON.parse(readFileSync('cirsie/tests/fixtures/synthetic-3.1-lint.zkir'));
+          const baseline = {...candidate, inputs: [], outputs: [],
+            instructions: candidate.instructions.map(() => ({op: 'assert', cond: '0x01'}))};
+          const codes = ['unused_input', 'unconstrained_input', 'unconstrained_witness', 'no_effect', 'unused_result'];
+          writeFileSync('baseline.zkir', JSON.stringify(baseline));
+          writeFileSync('.cirsie.json', JSON.stringify({ignore: codes.map(code => ({code, reason: 'Labeled comparison fixture'}))}));
+          JS
+      - name: Run the default gate on accepted findings
+        id: accepted
+        uses: ./cirsie
+        with:
+          baseline: baseline.zkir
+          candidate: cirsie/tests/fixtures/synthetic-3.1-lint.zkir
+          report-name: accepted-findings
+      - name: Check the five accepted results
+        env:
+          SARIF_REPORT: ${{ steps.accepted.outputs.sarif-path }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync} from 'node:fs';
+          const results = JSON.parse(readFileSync(process.env.SARIF_REPORT)).runs[0].results;
+          assert.equal(results.length, 5);
+          assert.ok(results.every(r => r.baselineState === 'new' && r.suppressions?.[0]?.justification === 'Labeled comparison fixture'));
+          JS

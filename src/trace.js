@@ -6,10 +6,21 @@
  * @param {number} start instruction index
  * @param {{direction?: 'backward'|'forward', depth?: number, limit?: number}} options
  */
-export function trace({instructions, edges}, start, {direction = 'backward', depth = 2, limit = 200} = {}) {
+export function trace(analysis, start, options = {}) {
+  const {instructions} = analysis;
   if (!Number.isInteger(start) || start < 0 || start >= instructions.length) {
     throw new RangeError(`Instruction ${start} does not exist. The artifact has ${instructions.length} instructions.`);
   }
+  return traceFrom(analysis, start, options);
+}
+
+/** Trace a structural lint finding, including a named input with no reader. */
+export function traceFinding(analysis, finding, limit = 80) {
+  const root = finding.input === undefined ? finding.instructionIndex : 'input:' + finding.input;
+  return traceFrom(analysis, root, {direction: 'forward', depth: limit, limit});
+}
+
+function traceFrom({instructions, edges}, start, {direction = 'backward', depth = 2, limit = 200} = {}) {
   const backward = direction === 'backward';
   const links = new Map();
   for (const edge of edges) {

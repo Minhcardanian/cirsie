@@ -5,10 +5,11 @@
   let searchIndex = [];
   const incoming = new Map(), outgoing = new Map();
   const visibleLimit = 40, pageSize = 200, stackedBelow = 520;
-  let matches = [], page = 0, lastReported = -1, side = 'baseline', hasCandidate = false;
-  let traceMode = 'hop', sliceRoot = 0;
+  let matches = [], cursor = 0, lastReported = -1, side = 'baseline', hasCandidate = false;
+  let renderedMatches, renderedFrom = 0, renderedTo = 0;
+  let traceMode = 'hop', sliceRoot = 0, explained;
   const sliceBudget = 200;
-  let laneLimit = {in: visibleLimit, out: visibleLimit}, detailsExpanded = false;
+  let laneState = {}, detailsExpanded = false;
   const number = value => value.toLocaleString('en-US');
 
   function label(id) {
@@ -26,9 +27,9 @@
 
   function select(index, focus = false) {
     const next = Math.max(0, Math.min(index, circuit.instructions.length - 1));
-    if (next !== selected) { laneLimit = {in: visibleLimit, out: visibleLimit}; detailsExpanded = false; }
+    if (next !== selected) { laneState = {}; detailsExpanded = false; }
     selected = next;
-    if (revealPage()) renderList();
+    renderWindow(indexOfMatch(selected));
     updateNotice();
     draw();
     if (focus) $('heading').focus();
@@ -138,6 +139,8 @@
     if (!op) {
       heading.textContent = 'No instructions in this circuit';
       $('operands').replaceChildren();
+      if (explained) renderSlice();
+      else $('slice').hidden = true;
       return;
     }
     heading.textContent = label(String(selected));
@@ -151,13 +154,6 @@
       expression.textContent = `${op.output} = ${op.a} ${op.op === 'add' ? '+' : '×'} ${op.b}`;
     }
     renderOperands(row);
-    for (const button of $('list').querySelectorAll('button')) {
-      if (Number(button.dataset.index) === selected) {
-        button.setAttribute('aria-current', 'true');
-        button.scrollIntoView?.({block: 'nearest', inline: 'nearest'});
-      } else button.removeAttribute('aria-current');
-    }
-
     if (traceMode !== 'hop') {
       $('trace-board').hidden = true;
       $('to-details').hidden = true;
@@ -168,23 +164,26 @@
 
     const connections = [];
     function lane(title, caption, edges, side) {
-      const neighbors = new Map();
-      for (const edge of edges) {
-        const id = side === 'in' ? edge.source : edge.target;
-        if (!neighbors.has(id)) neighbors.set(id, []);
-        neighbors.get(id).push(edge);
+      if (!laneState[side]) {
+        const grouped = new Map();
+        for (const edge of edges) {
+          const id = side === 'in' ? edge.source : edge.target;
+          if (!grouped.has(id)) grouped.set(id, []);
+          grouped.get(id).push(edge);
+        }
+        laneState[side] = {neighbors: [...grouped], page: 0};
       }
+      const state = laneState[side], {neighbors} = state;
+      const from = state.page * visibleLimit, to = Math.min(from + visibleLimit, neighbors.length);
 
       const column = add(lanes, 'div', '', 'lane');
       column.dataset.side = side;
       const heading = add(column, 'h3', title, 'lane-heading');
-      add(heading, 'span', String(neighbors.size), 'lane-count');
+      heading.tabIndex = -1;
+      add(heading, 'span', String(neighbors.length), 'lane-count');
       add(column, 'p', caption, 'lane-caption muted');
-      if (!neighbors.size) add(column, 'p', side === 'in' ? 'No producers' : 'No consumers', 'muted lane-empty');
-      const limit = laneLimit[side];
-      let shown = 0;
-      for (const [id, links] of neighbors) {
-        if (shown++ === limit) break;
+      if (!neighbors.length) add(column, 'p', side === 'in' ? 'No producers' : 'No consumers', 'muted lane-empty');
+      for (const [id, links] of neighbors.slice(from, to)) {
         const isInput = id.startsWith('input:');
         const node = add(column, isInput ? 'div' : 'button', label(id), 'node');
         if (isInput) node.dataset.kind = 'circuit-input';
@@ -196,15 +195,21 @@
         connections.push({button: node, side});
         if (!isInput) node.onclick = () => select(Number(id), true);
       }
-      if (neighbors.size > limit) {
-        add(column, 'p', `Showing ${limit} of ${neighbors.size} connected instructions.`, 'muted lane-more');
-        const more = add(column, 'button', `Show ${Math.min(visibleLimit, neighbors.size - limit)} more`, 'show-more');
-        more.onclick = () => {
-          laneLimit[side] += visibleLimit;
-          draw();
-          const lane = $('lanes').querySelector(`.lane[data-side="${side}"]`);
-          (lane?.querySelector('.show-more') ?? lane?.querySelector('.node:last-of-type'))?.focus();
-        };
+      if (neighbors.length > visibleLimit) {
+        add(column, 'p', `Showing ${from + 1}–${to} of ${neighbors.length} neighbors.`, 'muted lane-more');
+        const pager = add(column, 'div', '', 'lane-pager');
+        for (const direction of [-1, 1]) {
+          const text = direction < 0 ? 'Previous' : 'Next';
+          const button = add(pager, 'button', text, 'show-more');
+          button.setAttribute('aria-label', text + (side === 'in' ? ' producers' : ' consumers'));
+          button.disabled = direction < 0 ? from === 0 : to === neighbors.length;
+          button.onclick = () => {
+            state.page += direction;
+            draw();
+            const lane = $('lanes').querySelector(`.lane[data-side="${side}"]`);
+            (lane.querySelector('button.node') ?? lane.querySelector('.lane-heading')).focus();
+          };
+        }
       }
     }
 
@@ -279,6 +284,7 @@
   $('next-match').onclick = () => select(neighbourMatch(1));
   $('to-details').onclick = () => $('details-heading').focus();
   $('trace-mode').addEventListener('change', () => {
+    explained = undefined;
     traceMode = $('trace-mode').value;
     sliceRoot = selected;
     $('depth-control').hidden = traceMode === 'hop';
@@ -292,9 +298,18 @@
   $('jump').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); jump(); } });
   $('page-prev').onclick = () => turnPage(-1);
   $('page-next').onclick = () => turnPage(1);
+  $('list').addEventListener('scroll', () => renderWindow(), {passive: true});
+  $('list').addEventListener('keydown', navigateList);
+  const resizeList = () => renderWindow(cursor);
+  window.addEventListener('resize', resizeList);
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(resizeList);
+    observer.observe($('list'));
+    observer.observe($('list-unit'));
+  }
   $('reveal').onclick = revealSelected;
   for (const id of ['search', 'opcode-filter', 'status-filter']) {
-    $(id).addEventListener(id === 'search' ? 'input' : 'change', () => { page = 0; refreshList(); });
+    $(id).addEventListener(id === 'search' ? 'input' : 'change', refreshList);
   }
   $('show-operands').onclick = () => showRaw(false);
   $('show-raw').onclick = () => showRaw(true);
@@ -327,22 +342,42 @@
     return {nodes, omitted: omitted.size, beyondDepth};
   }
 
+  function explainFinding(finding) {
+    if (!finding || circuit.lint?.status !== 'complete') return;
+    const root = Number.isInteger(finding.instructionIndex) ? finding.instructionIndex
+      : finding.input === undefined ? undefined : 'input:' + finding.input;
+    if (root === undefined) return;
+    explained = finding;
+    closeLint();
+    traceMode = $('trace-mode').value = 'forward';
+    $('depth-control').hidden = true;
+    sliceRoot = root;
+    if (typeof root === 'number') select(root);
+    else draw();
+    $('slice-title').focus();
+    vscode.postMessage({type: 'explained', root: String(root)});
+  }
+
   function renderSlice() {
-    const direction = traceMode, depth = Number($('trace-depth').value);
-    const root = Math.min(sliceRoot, circuit.instructions.length - 1);
+    const direction = traceMode, depth = explained ? sliceBudget : Number($('trace-depth').value);
+    const root = sliceRoot;
     const {nodes, omitted, beyondDepth} = computeSlice(root, direction, depth);
     const slice = $('slice'), body = $('slice-body');
     slice.hidden = false;
     body.replaceChildren();
     $('slice-title').textContent = `${direction === 'backward' ? 'Backward' : 'Forward'} slice from ${label(String(root))}`;
     const count = nodes.size - 1;
-    const notes = [`${count} ${count === 1 ? 'node' : 'nodes'} within depth ${depth}.`];
+    if (explained) $('slice-title').textContent = `Why ${label(String(root))} is flagged`;
+    const notes = explained ? [count
+      ? 'These readers have no decoded path to a constraint, assertion, impact or output. Follow the links to each last reader.'
+      : `${label(String(root))} has no reader. The path stops here.`] : [`${count} ${count === 1 ? 'node' : 'nodes'} within depth ${depth}.`];
     if (omitted) notes.push(`At least ${omitted} more not shown: the slice is limited to ${sliceBudget} nodes.`);
     if (beyondDepth) notes.push(`${beyondDepth} ${beyondDepth === 1 ? 'node continues' : 'nodes continue'} beyond depth ${depth}.`);
     if (circuit.status === 'partial') notes.push('Partial decode: the slice can be missing dependencies.');
     $('slice-summary').textContent = notes.join(' ');
     const back = $('slice-back'), recenter = $('slice-recenter');
-    back.hidden = recenter.hidden = selected === root;
+    back.hidden = typeof root !== 'number' || selected === root;
+    recenter.hidden = Boolean(explained) || selected === root;
     back.textContent = `Back to #${root}`;
     back.onclick = () => select(root, true);
     recenter.textContent = `Slice from #${selected}`;
@@ -364,11 +399,18 @@
           entry.onclick = () => select(Number(id), true);
           if (Number(id) === selected) entry.setAttribute('aria-current', 'true');
         }
+        if (explained) {
+          entry.classList.add('finding-path');
+          if (!outgoing.has(id)) {
+            entry.classList.add('dead-end');
+            add(entry, 'strong', 'Path stops here · no readers');
+          }
+        }
         for (const link of node.via.slice(0, 5)) add(entry, 'small', `${verb} ${label(link.from)} · ${link.text}`);
         if (node.via.length > 5) add(entry, 'small', `${node.via.length - 5} more links`);
       }
     }
-    if (!count) add(body, 'p', direction === 'backward' ? 'No decoded dependencies.' : 'No decoded consumers.', 'muted');
+    if (!count && !explained) add(body, 'p', direction === 'backward' ? 'No decoded dependencies.' : 'No decoded consumers.', 'muted');
   }
 
   const filtersActive = () => Boolean($('search').value.trim() || $('opcode-filter').value || $('status-filter').value);
@@ -391,33 +433,21 @@
     }
   }
 
-  const indexOfMatch = index => {
-    let low = 0, high = matches.length - 1;
-    while (low <= high) {
+  function lowerBound(index) {
+    let low = 0, high = matches.length;
+    while (low < high) {
       const mid = (low + high) >> 1;
-      if (matches[mid] === index) return mid;
-      if (matches[mid] < index) low = mid + 1; else high = mid - 1;
+      if (matches[mid] < index) low = mid + 1; else high = mid;
     }
-    return -1;
-  };
-
-  // Moves to the page holding the selection. Returns true when the page changed.
-  function revealPage() {
-    const at = indexOfMatch(selected);
-    if (at < 0) return false;
-    const target = Math.floor(at / pageSize);
-    if (target === page) return false;
-    page = target;
-    return true;
+    return low;
+  }
+  function indexOfMatch(index) {
+    const at = lowerBound(index);
+    return matches[at] === index ? at : -1;
   }
 
   function neighbourMatch(direction) {
-    if (direction < 0) {
-      for (let i = matches.length - 1; i >= 0; i--) if (matches[i] < selected) return matches[i];
-    } else {
-      for (const index of matches) if (index > selected) return index;
-    }
-    return undefined;
+    return direction < 0 ? matches[lowerBound(selected) - 1] : matches[lowerBound(selected + 1)];
   }
 
   function updateNotice() {
@@ -427,11 +457,8 @@
   }
 
   function turnPage(direction) {
-    const pages = Math.max(1, Math.ceil(matches.length / pageSize));
-    page = Math.max(0, Math.min(page + direction, pages - 1));
-    renderList();
-    const first = $('list').querySelector('button');
-    first?.focus();
+    renderWindow((Math.floor(cursor / pageSize) + direction) * pageSize, true);
+    $('list').focus();
   }
 
   function revealSelected() {
@@ -439,7 +466,7 @@
     $('opcode-filter').value = '';
     $('status-filter').value = '';
     refreshList();
-    $('list').querySelector('[aria-current="true"]')?.focus();
+    $('list').focus();
   }
 
   function jump() {
@@ -456,51 +483,135 @@
 
   function refreshList() {
     computeMatches();
-    revealPage();
+    sizeList();
+    renderWindow(Math.max(0, indexOfMatch(selected)));
     updateNotice();
-    renderList();
     if (circuit.instructions.length) draw();
   }
 
-  function renderList() {
-    const list = $('list');
-    list.replaceChildren();
+  function sizeList() {
     const total = circuit.instructions.length;
-    const pages = Math.max(1, Math.ceil(matches.length / pageSize));
-    page = Math.min(page, pages - 1);
-    const from = page * pageSize;
-    for (const index of matches.slice(from, from + pageSize)) {
-      const row = circuit.instructions[index];
-      const button = add(list, 'button', '', 'listitem');
-      button.setAttribute('aria-label', `${label(String(index))}${row.partial ? ', partial decode' : ''}`);
-      button.dataset.index = String(index);
-      add(button, 'span', String(index), 'list-index');
-      add(button, 'span', row.raw.op);
-      if (row.partial) add(button, 'span', '!', 'list-warning').setAttribute('aria-hidden', 'true');
-      if (row.findings) {
-        const warning = row.findings.some(finding => finding.severity === 'warning');
-        const marker = add(button, 'span', warning ? '▲' : '●', 'list-lint');
-        marker.dataset.severity = warning ? 'warning' : 'info';
-        marker.setAttribute('aria-hidden', 'true');
-        button.setAttribute('aria-label', `${button.getAttribute('aria-label')}, ${warning ? 'lint warning' : 'lint note'}`);
-      }
-      if (row.change) {
-        const marker = add(button, 'span', {added: '+', removed: '−', changed: '~'}[row.change], 'list-change');
-        marker.dataset.change = row.change;
-        marker.setAttribute('aria-hidden', 'true');
-        button.setAttribute('aria-label', `${button.getAttribute('aria-label')}, ${row.change}`);
-      }
-      if (index === selected) button.setAttribute('aria-current', 'true');
-      button.onclick = () => select(index);
-    }
     $('list-count').textContent = filtersActive() ? `${number(matches.length)} / ${number(total)}` : number(total);
-    if (!matches.length && total) add(list, 'p', 'No matching instructions.', 'muted');
-    const pager = $('pager');
-    pager.hidden = matches.length <= pageSize;
-    $('page-status').textContent = matches.length
-      ? `${number(from + 1)}–${number(Math.min(from + pageSize, matches.length))} of ${number(matches.length)}` : '';
-    $('page-prev').disabled = page <= 0;
-    $('page-next').disabled = page >= pages - 1;
+    $('list-track').style.setProperty('--count', String(matches.length));
+    $('list-track').hidden = !matches.length;
+    $('list-empty').hidden = Boolean(matches.length || !total);
+    $('pager').hidden = matches.length <= pageSize;
+  }
+
+  function instructionOption(position) {
+    const index = matches[position], row = circuit.instructions[index];
+    const button = document.createElement('button');
+    button.className = 'listitem';
+    button.id = 'instruction-' + index;
+    button.tabIndex = -1;
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-posinset', String(position + 1));
+    button.setAttribute('aria-setsize', String(matches.length));
+    button.setAttribute('aria-selected', 'false');
+    const description = [label(String(index))];
+    button.dataset.index = String(index);
+    add(button, 'span', String(index) + ' ', 'list-index');
+    add(button, 'span', row.raw.op, 'list-op');
+    if (row.partial) {
+      description.push('partial decode');
+      add(button, 'span', '!', 'list-warning').setAttribute('aria-hidden', 'true');
+    }
+    if (row.findings) {
+      const warning = row.findings.some(finding => finding.severity === 'warning');
+      const marker = add(button, 'span', warning ? '▲' : '●', 'list-lint');
+      marker.dataset.severity = warning ? 'warning' : 'info';
+      marker.setAttribute('aria-hidden', 'true');
+      description.push(warning ? 'lint warning' : 'lint note');
+    }
+    if (row.change) {
+      const marker = add(button, 'span', {added: '+', removed: '−', changed: '~'}[row.change], 'list-change');
+      marker.dataset.change = row.change;
+      marker.setAttribute('aria-hidden', 'true');
+      description.push(row.change);
+    }
+    button.title = description.join(', ');
+    button.setAttribute('aria-label', [button.textContent.trim(), ...description.slice(1)].join(', '));
+    button.onclick = () => { select(index); $('list').focus({preventScroll: true}); };
+    return button;
+  }
+
+  function listMetrics() {
+    const list = $('list'), unit = $('list-unit').getBoundingClientRect();
+    const horizontal = window.getComputedStyle($('list-track')).flexDirection === 'row';
+    // A hidden or unlaid-out panel can keep its logical cursor until ResizeObserver reports geometry.
+    const size = horizontal ? unit.width : unit.height;
+    const viewport = horizontal ? list.clientWidth : list.clientHeight;
+    return {horizontal, stride: size || 1, extent: viewport || size || 1,
+      measured: size > 0 && viewport > 0, offset: horizontal ? 'scrollLeft' : 'scrollTop'};
+  }
+
+  function renderWindow(target = -1, alignStart = false) {
+    if (!circuit) return;
+    const list = $('list'), rows = $('list-window'), length = matches.length;
+    const {horizontal, stride, extent, measured, offset} = listMetrics();
+    list.setAttribute('aria-orientation', horizontal ? 'horizontal' : 'vertical');
+    if (target >= 0 && length) {
+      cursor = Math.min(target, length - 1);
+      const start = cursor * stride, end = start + stride;
+      if (alignStart || start < list[offset]) list[offset] = start;
+      else if (end > list[offset] + extent) list[offset] = end - extent;
+    }
+    const scroll = Math.max(0, Math.min(measured ? list[offset] : cursor * stride, length * stride - extent));
+    const firstVisible = Math.min(length, Math.floor(scroll / stride));
+    const pastVisible = Math.min(length, Math.ceil((scroll + extent) / stride));
+    if (cursor < firstVisible || cursor >= pastVisible) cursor = firstVisible;
+    const overscan = 3;
+    const start = Math.max(0, firstVisible - overscan), end = Math.min(length, pastVisible + overscan);
+    if (renderedMatches !== matches || start >= renderedTo || end <= renderedFrom) {
+      rows.replaceChildren();
+      renderedMatches = matches;
+      renderedFrom = renderedTo = start;
+    }
+    while (renderedFrom < start) { rows.firstElementChild.remove(); renderedFrom++; }
+    while (renderedTo > end) { rows.lastElementChild.remove(); renderedTo--; }
+    while (renderedFrom > start) rows.prepend(instructionOption(--renderedFrom));
+    while (renderedTo < end) rows.append(instructionOption(renderedTo++));
+    rows.style.setProperty('--start', String(start));
+    const previous = rows.querySelector('[aria-current]'), current = $('instruction-' + selected);
+    if (previous && previous !== current) {
+      previous.removeAttribute('aria-current');
+      previous.setAttribute('aria-selected', 'false');
+    }
+    if (current && current !== previous) { current.setAttribute('aria-current', 'true'); current.setAttribute('aria-selected', 'true'); }
+    const priorActive = rows.querySelector('[data-active]');
+    const active = $('instruction-' + matches[cursor]);
+    if (priorActive !== active) {
+      priorActive?.removeAttribute('data-active');
+      active?.setAttribute('data-active', '');
+    }
+    if (active) list.setAttribute('aria-activedescendant', active.id);
+    else list.removeAttribute('aria-activedescendant');
+    const from = Math.floor(cursor / pageSize) * pageSize;
+    const pageStatus = matches.length
+      ? `${number(from + 1)}–${number(Math.min(from + pageSize, length))} of ${number(length)}` : '';
+    if ($('page-status').textContent !== pageStatus) $('page-status').textContent = pageStatus;
+    $('page-prev').disabled = from === 0;
+    $('page-next').disabled = from + pageSize >= length;
+  }
+
+  function navigateList(event) {
+    if (!matches.length || event.altKey || event.ctrlKey || event.metaKey) return;
+    let position = cursor;
+    switch (event.key) {
+      case 'ArrowUp': case 'ArrowLeft': position--; break;
+      case 'ArrowDown': case 'ArrowRight': position++; break;
+      case 'Home': position = 0; break;
+      case 'End': position = matches.length - 1; break;
+      case 'PageUp': case 'PageDown': {
+        const {extent, stride} = listMetrics();
+        position += (event.key === 'PageUp' ? -1 : 1) * Math.max(1, Math.floor(extent / stride));
+        break;
+      }
+      case 'Enter': case ' ': break;
+      default: return;
+    }
+    event.preventDefault();
+    select(matches[Math.max(0, Math.min(position, matches.length - 1))]);
   }
 
   // Lint summary: a header chip that opens a list of every finding, inputs included.
@@ -532,6 +643,11 @@
       source.type = 'button';
       source.setAttribute('aria-label', source.textContent + ' · ' + finding.message);
       source.onclick = () => vscode.postMessage({type: 'openFinding', side, findingIndex, revision: lint.revision});
+      actions.append(' · ');
+      const why = add(actions, 'button', 'Explain finding', 'lint-jump');
+      why.type = 'button';
+      why.setAttribute('aria-label', 'Explain finding · ' + finding.message);
+      why.onclick = () => explainFinding(finding);
       if (Number.isInteger(finding.instructionIndex)) {
         actions.append(' · ');
         const button = add(actions, 'button', `Show instruction #${finding.instructionIndex}`, 'lint-jump');
@@ -579,7 +695,12 @@
         }
       }
       for (const id of ['search', 'jump', 'jump-go', 'opcode-filter', 'status-filter', 'trace-mode']) $(id).disabled = false;
-      sliceRoot = message.selected ?? 0;
+      if (explained) {
+        traceMode = $('trace-mode').value = 'hop';
+        $('depth-control').hidden = true;
+      }
+      explained = undefined;
+      sliceRoot = Math.max(0, Math.min(message.selected ?? 0, circuit.instructions.length - 1));
       $('search').value = '';
       $('jump').value = '';
       $('jump-status').textContent = '';
@@ -590,8 +711,8 @@
       }
       filter.value = '';
       $('status-filter').value = '';
-      page = 0; selected = 0; lastReported = -1;
-      laneLimit = {in: visibleLimit, out: visibleLimit}; detailsExpanded = false;
+      cursor = 0; selected = 0; lastReported = -1;
+      laneState = {}; detailsExpanded = false;
       computeMatches();
       $('file').textContent = message.name;
       $('file').hidden = false;
@@ -600,10 +721,19 @@
       const status = $('decode-status');
       status.textContent = circuit.status === 'partial' ? 'Partial decode' : 'Structural decode complete';
       status.dataset.status = circuit.status;
-      renderList();
+      sizeList();
       select(message.selected ?? 0);
-      renderList();
-    } else if (message.type === 'select' && circuit) select(message.selected);
+      if (message.explain) explainFinding(message.explain);
+    } else if (message.type === 'select' && circuit) {
+      if (explained && !message.explain) {
+        explained = undefined;
+        traceMode = $('trace-mode').value = 'hop';
+        $('depth-control').hidden = true;
+      }
+      sliceRoot = message.selected;
+      select(message.selected);
+      if (message.explain) explainFinding(message.explain);
+    }
     else if (message.type === 'copyResult' && message.index === selected) {
       $('copy-status').textContent = message.ok ? 'Copied' : 'Could not copy. Select the JSON to copy it manually.';
     }

@@ -13,6 +13,7 @@ export function editorApis(record = {}) {
   class RelativePattern { constructor(base, pattern) { Object.assign(this, {base, pattern}); } }
   const disposable = () => ({dispose() {}});
   return {
+    DocumentLink: class { constructor(range, target) { Object.assign(this, {range, target}); } },
     Range, Diagnostic, DiagnosticRelatedInformation, Location, FileType: {SymbolicLink: 64}, Hover, MarkdownString, RelativePattern,
     DiagnosticSeverity: {Error: 0, Warning: 1, Information: 2, Hint: 3},
     ProgressLocation: {Notification: 15, Window: 10},
@@ -22,6 +23,7 @@ export function editorApis(record = {}) {
         clear: () => record.problems.clear(),
         dispose() {},
       }),
+      registerDocumentLinkProvider: (_, provider) => { record.linkProvider = provider; return disposable(); },
       registerHoverProvider: (_, provider) => { record.hoverProvider = provider; return disposable(); },
       registerDefinitionProvider: (_, provider) => { record.definitionProvider = provider; return disposable(); },
     },
