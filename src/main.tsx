@@ -196,7 +196,7 @@ function App() {
     {error && <div className="error" role="alert">{error}</div>}
     {!baseline ? <main className="empty">
       <h1>Inspect a ZKIR circuit</h1>
-      <p>Open a local ZKIR 2.0, 3.0 or 3.1 artifact to inspect its instructions and trace dependencies.</p>
+      <p>Open a local ZKIR 2.0, 3.0, 3.1 or 3.2 artifact to inspect its instructions and trace dependencies.</p>
     </main> : <>
       <div className="comparebar">
         <strong>{baseline.artifact.name}</strong>

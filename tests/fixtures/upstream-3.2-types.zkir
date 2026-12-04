@@ -1,0 +1,12 @@
+{
+           "version": { "major": 3, "minor": 2 },
+           "inputs": [ { "name": "%x", "type": "Scalar<BLS12-381>" } ],
+           "outputs": [],
+           "do_communications_commitment": false,
+           "instructions": [
+               { "op": "load_constant", "type": "Scalar<Secp256k1>", "encoding": ["0x07", "0x00"], "output": "%k" },
+               { "op": "ec_mul_generator", "scalar": "%k", "output": "%q" },
+               { "op": "from_coordinates", "inputs": ["%x", "%x"], "output": "%p" },
+               { "op": "keccak256", "alignment": [ { "tag": "atom", "value": { "tag": "bytes", "length": 1 } } ], "inputs": ["%x"], "output": "%h" }
+           ]
+        }

@@ -143,12 +143,12 @@ export function parse(text, maxBytes = limits.artifactBytes) {
   const version = `${raw.version.major}.${raw.version.minor}`;
   if (!Object.hasOwn(schemas, version)) {
     throw new ArtifactError('unsupported_version',
-      `Unsupported ZKIR version ${version}. Structural decoding supports 2.0, 3.0 and 3.1.`);
+      `Unsupported ZKIR version ${version}. Structural decoding supports 2.0, 3.0, 3.1 and 3.2.`);
   }
   const hasSignature30 = version === '3.0' && Object.hasOwn(raw, 'outputs');
   const schema = hasSignature30 ? signatureSchema30 : schemas[version];
   const indexed = version === '2.0';
-  const hasOutputSignature = version === '3.1' || hasSignature30;
+  const hasOutputSignature = schema.outputSignature === true;
   if (!Array.isArray(raw.instructions) || typeof raw.do_communications_commitment !== 'boolean' ||
       (indexed ? !Number.isSafeInteger(raw.num_inputs) || raw.num_inputs < 0 :
         !Array.isArray(raw.inputs) || (hasOutputSignature && !Array.isArray(raw.outputs)))) {

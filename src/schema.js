@@ -67,6 +67,7 @@ export const schemas = {
     },
   },
   '3.1': {
+    outputSignature: true,
     revision: '446c7fecc6bd41dab99ebe89ab404e9d077d11a9',
     source: 'https://github.com/midnightntwrk/midnight-zkir/blob/446c7fecc6bd41dab99ebe89ab404e9d077d11a9/zkir/src/ir.rs',
     instructions: {
@@ -121,8 +122,17 @@ export const schemas = {
   },
 };
 
+// ZKIR 3.2 ships the same serialized instruction fields as the pinned 3.1 table.
+schemas['3.2'] = {
+  outputSignature: true,
+  revision: '7a51b3385bbf4bce3604df87a7c70867c9ab43c0',
+  source: 'https://github.com/midnightntwrk/midnight-zkir/blob/7a51b3385bbf4bce3604df87a7c70867c9ab43c0/zkir/src/ir.rs',
+  instructions: schemas['3.1'].instructions,
+};
+
 // Upstream published a 3.0 layout with an explicit output signature.
 export const signatureSchema30 = {
+  outputSignature: true,
   revision: '9c54da5569a10e76d78b6239998ebb6f33e50111',
   source: 'https://github.com/midnightntwrk/midnight-ledger/blob/9c54da5569a10e76d78b6239998ebb6f33e50111/zkir-v3/src/ir.rs',
   instructions: {
