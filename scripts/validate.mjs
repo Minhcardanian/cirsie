@@ -124,6 +124,10 @@ const checks = [
       return {code: 1, detail: error.message, output: served.output};
     }
   }],
+  ['Claude plugin', async () => {
+    const result = await run(process.execPath, ['scripts/check-plugin.mjs', ...(args.has('--full') ? ['--install'] : [])]);
+    return {...result, detail: result.code ? 'see output' : result.output.trim()};
+  }],
   ['VSIX contents', async () => {
     const result = await packagedImports();
     return {code: result.ok ? 0 : 1, detail: result.detail};

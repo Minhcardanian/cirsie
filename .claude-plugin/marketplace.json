@@ -1,0 +1,8 @@
+{
+  "name": "cirsie-tools",
+  "description": "Tools for inspecting Midnight circuit artifacts.",
+  "owner": { "name": "Cirsie contributors" },
+  "plugins": [
+    { "name": "cirsie", "source": "./", "description": "Review Midnight ZKIR artifacts with Cirsie." }
+  ]
+}
