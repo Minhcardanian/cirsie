@@ -13,7 +13,7 @@ const tools = [
     description: 'Summarize a compiled Midnight ZKIR circuit: version, inputs, opcode counts, decoder coverage, diagnostics and lint counts.',
     inputSchema: {type: 'object', properties: {path: artifactPath}, required: ['path']}},
   {name: 'lint_zkir', title: 'Lint ZKIR artifact',
-    description: 'List inputs and instructions whose values never reach a constraint, assertion, impact or output. Warnings mark values a prover could choose freely. Findings are review candidates, not confirmed bugs.',
+    description: 'List inputs and instructions whose values never reach a constraint, assertion, impact or output. Each finding identifies a structural review candidate.',
     inputSchema: {type: 'object', properties: {path: artifactPath,
       limit: {type: 'integer', minimum: 1, maximum: 500, default: 100}}, required: ['path']}},
   {name: 'compare_zkir', title: 'Compare two ZKIR builds',

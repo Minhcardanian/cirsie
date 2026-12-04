@@ -75,7 +75,7 @@ Cirsie lints every artifact it opens. A *sink* is an instruction that binds valu
 | Finding | Severity | Meaning |
 | --- | --- | --- |
 | `unused_input` | warning | A circuit input is never read. |
-| `unconstrained_input` | warning | An input is read, but nothing it feeds reaches a sink. A prover could supply any value. |
+| `unconstrained_input` | warning | An input is read, but Cirsie found no path from it to a sink. |
 | `unconstrained_witness` | warning | A `private_input` never reaches a sink. |
 | `no_effect` | note | An instruction's result is read, but nothing that reads it reaches a sink. |
 | `unused_result` | note | An instruction's result is never read. |
@@ -85,6 +85,20 @@ In VS Code, findings and decoder diagnostics appear in the **Problems** panel on
 When the baseline or candidate file changes on disk, for example after `compact compile`, Cirsie reloads both and updates the comparison without a dialog. Set `zkirExplorer.autoReload` to `false` to reload manually instead.
 
 Findings are review candidates, not confirmed bugs. Cirsie follows data flow, not arithmetic, so a value that reaches a sink only through a hash or a selector still counts as constrained. When an artifact only partly decodes, the lint does not run, because missing edges would produce false findings. A comparison lists findings that are new in the candidate.
+
+### Lint precision and recall
+
+The corpus builds five official Midnight contracts and seven labeled arithmetic cases from source with Compact 0.36.1. It requires every emitted circuit to decode completely and matches each finding by rule and exact input or instruction. An unexpected note also fails the check.
+
+| Labeled corpus | Circuits | Expected findings | Matched | Unexpected | Missed | Precision | Recall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Official examples and Counter DApp template | 14 | 0 | 0 | 0 | 0 | — | — |
+| Seeded arithmetic cases | 7 | 7 | 7 | 0 | 0 | 100% | 100% |
+| Combined | 21 | 7 | 7 | 0 | 0 | 100% | 100% |
+
+Five seeds leave an input unused. In one, the compiler discards a `disclose(...)` expression. In another, the circuit returns one reading publicly and omits an intended equality check. Cirsie flags the unused reference reading. Two other seeds leave a witness value disconnected. A disclosure that reaches an output counts as anchored even if it has no separate assertion. The percentages describe these cases. The compiler can erase source expressions, and the corpus supplies no recall estimate for other rules or compiler versions.
+
+Run `compact update 0.36.1 --no-set-default` and `node scripts/corpus.mjs --require-compiler` to reproduce the table. The full validator skips the corpus if the Compact executable is absent. An installed Compact with a missing pin fails with the install command. [Contract sources, licenses and selection](tests/corpus/upstream/README.md)
 
 ### Inspect a circuit from your own contract
 
@@ -164,7 +178,7 @@ Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`),
 
 ```sh
 npm run validate               # typecheck, unit tests, CLI and MCP checks, VSIX contents
-npm run validate -- --full     # also the web build and the packaged VS Code smoke test
+npm run validate -- --full     # also the compiled corpus, web build and packaged VS Code smoke
 npm run validate:watch         # re-run the fast checks on every save
 npm test
 npm run build

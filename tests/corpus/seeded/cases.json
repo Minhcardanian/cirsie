@@ -1,0 +1,14 @@
+[
+  {
+    "source": "arithmetic.compact",
+    "circuits": {
+      "sumTerms": [{"code": "unused_input", "input": "%second.1"}],
+      "lengthSquared": [{"code": "unused_input", "input": "%point.1"}],
+      "calibrated": [{"code": "unused_input", "input": "%scale.1"}],
+      "incremented": [{"code": "unused_input", "input": "%increment.1"}],
+      "doubledSample": [{"code": "unconstrained_witness", "instructionIndex": 0}],
+      "matchingReadings": [{"code": "unused_input", "input": "%reference.1"}],
+      "coordinateProduct": [{"code": "unconstrained_witness", "instructionIndex": 1}]
+    }
+  }
+]

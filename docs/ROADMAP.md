@@ -1,0 +1,31 @@
+# Cirsie roadmap
+
+Cirsie inspects the structure of compiled Midnight circuits. Claims about proof validity, semantic equivalence and proving costs require evidence beyond the decoded graph.
+
+| Milestone | Acceptance evidence |
+| --- | --- |
+| M1 · Lint corpus | Recompile at least ten real circuits and five seeded cases. Match findings to the expected subjects, require complete decoding, and report false positives and misses. |
+| M2 · CI | Validate lint and diff SARIF against the 2.1.0 schema. Run the composite action on a baseline and candidate in GitHub Actions, upload SARIF and write the comparison to the job summary. |
+| M3 · Accepted findings | Apply reasoned, scoped exceptions in the CLI, MCP server and extension. Preserve suppressions in SARIF, report stale entries and test the PR gate. |
+| M4 · Compact source | Check compiler source mapping. Open the corresponding source line from a finding and distinguish exact and approximate locations in the editor. |
+| M5 · Agent tools | Verify content-aware MCP caching, protocol negotiation and an installed Claude Code plugin. Exercise analysis, lint, trace and comparison through stdio. |
+| M6 · Schema changes | Schedule a comparison with upstream instructions and fields. Record drift in a GitHub issue and review new layouts before adding decoder support. |
+| M7 · Daily use and release | Explain dead ends, trace them in the graph, support keyboard navigation and link comparison changes. Benchmark the largest real circuit, check both themes and viewport widths, and prepare the changelog and packages. |
+
+The release check includes a timed compile-to-finding walkthrough and full validation on VS Code 1.85.0 and current stable. Marketplace and registry publication require the owner's approval.
+
+## 2026-12-04 · Validation baseline
+
+The initial fast check passed 90 tests, the bundled lint and diff checks, the six-tool MCP handshake and the VSIX import check. Compact 0.36.1 reports compiler revision `7fa3a117c`. The 0.36 series emits ZKIR 3.1. The installed compiler documents a JavaScript source-map flag, so the Compact linking milestone must check the generated ZKIR files separately. [Compact release notes](https://docs.midnight.network/relnotes/compact/toolchain-0.36.0)
+
+## 2026-12-04 · Lint corpus
+
+Two parallel investigations supplied the corpus. The source review selected entire official contracts before examining lint results. All five vendored sources and both Apache-2.0 license files were checked against their pinned upstream bytes. The seeded-case review checked unused scalar and tuple inputs, a discarded product, a discarded disclosure and two unused witness components. Recompiling repaired controls removed all six findings.
+
+A discarded expression can disappear during compilation while its unused argument survives. An output or ledger impact also anchors a value without a separate assertion. A seventh case returns a disclosed reading and omits the intended equality assertion, leaving its reference input unused. The README reports precision and recall against seven exact finding subjects. It makes no source-wide recall claim. No reachability rule changed for these examples. A separate regression now skips lint whenever the parser marks an artifact partial, including a known opcode with a missing operand.
+
+The next milestone adds SARIF and exercises the comparison gate in GitHub Actions. [Corpus sources and licenses](../tests/corpus/upstream/README.md) · [Compact disclosure semantics](https://docs.midnight.network/compact/reference/explicit-disclosure)
+
+The fresh reviewer verified the source pins and caught an unsupported claim in the MCP tool description. The code-review and simplify passes led to clearer missing-compiler guidance and use of the parser's coverage status. The possible source-attribution discrepancy was ruled out by byte comparison. A loaded test run exposed a watcher test that checked after a fixed 600 ms. It now waits for the real diagnostics update and retains the original assertions.
+
+The final full check passed 91 tests, compiled 14 clean and seven seeded circuits with zero unexpected or missed findings, and exercised the installed VSIX on VS Code 1.149.0. The cold webview check waits for its real render acknowledgment. The smoke profile disables unrelated AI features and the startup editor.

@@ -38,6 +38,16 @@ test('lint is skipped rather than guessed when decoding is partial', async () =>
   assert.deepEqual(lint.findings, []);
 });
 
+test('incomplete operand shapes skip lint even when every opcode is known', async () => {
+  const artifact = JSON.parse(await readFile('public/examples/baseline.zkir', 'utf8'));
+  delete artifact.instructions[0].a;
+  const analysis = await analyzeArtifact(new TextEncoder().encode(JSON.stringify(artifact)), 'partial.zkir', 'test');
+  assert.equal(analysis.decoder.status, 'partial');
+  assert.ok(analysis.instructions.every(row => row.decoded));
+  assert.equal(analysis.lint.status, 'skipped');
+  assert.deepEqual(analysis.lint.findings, []);
+});
+
 test('indexed 2.0 inputs are named by position', () => {
   const lint = lintAnalysis({
     data: {version: {major: 2, minor: 0}, inputs: [{name: 'input 0'}, {name: 'input 1'}]},
