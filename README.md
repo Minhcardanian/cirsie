@@ -202,7 +202,20 @@ Use an exact, case-sensitive code and a nonblank reason. A numeric `instruction`
 
 The CLI and the editor count active findings. Accepted reasons appear under **Lint** in the Circuit Inspector, in `lint --json`, in the MCP lint tool and in SARIF external suppressions. The comparison gate fails on new **active** findings. Reports label entries that match nothing in the artifact being reviewed. A partial decode cannot establish whether an entry has gone stale. The version 1 evidence export keeps all structural findings and adds active findings, counts and accepted reasons. The browser preview reads only files selected in the browser and does not discover a workspace config.
 
+### Review a build with Claude Code
+
+From a fresh Cirsie clone, register the local marketplace and install the plugin. Node.js 22 must be available on the path used by Claude Code.
+
+```sh
+claude plugin marketplace add .
+claude plugin install cirsie@cirsie-tools
+```
+
+Start Claude Code in the contract project and run `/cirsie:cirsie-review` with the two artifact paths. The skill uses `analyze_zkir` for coverage, `lint_zkir` for active and accepted findings, `trace_zkir` to follow a value and `compare_zkir` for build changes. Use `find_instructions` and `get_instruction` to inspect individual readers. Run `node scripts/check-plugin.mjs --install` from the clone to reproduce installation and all six tool calls in a temporary profile. The plugin server runs locally and needs no npm install. [Claude Code plugin reference](https://code.claude.com/docs/en/plugins/manifest-reference)
+
 ### Agent tools (MCP)
+
+The server supports July 2026 discovery and per-request version metadata, and also negotiates the November 2025, June 2025, March 2025 and November 2024 revisions on stdio. The process caches up to eight raw analyses with an 8 MiB combined input budget. It checks absolute path, nanosecond mtime and SHA-256 on each read and reloads project acceptances for every request. Tool responses carry list counts and label shortened previews. Each structured result and its text representation is limited to 24 KiB. [MCP version negotiation](https://modelcontextprotocol.io/docs/2026-07-28/learn/versioning)
 
 `cirsie mcp` serves read-only tools over stdio using the Model Context Protocol. Agents such as Claude Code can then inspect circuits directly:
 
