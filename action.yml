@@ -1,0 +1,106 @@
+name: Cirsie circuit review
+description: Compare two Midnight ZKIR artifacts and publish the review evidence.
+
+inputs:
+  baseline:
+    description: Baseline ZKIR path relative to the caller's checkout
+    required: true
+  candidate:
+    description: Candidate ZKIR path relative to the caller's checkout
+    required: true
+  fail-on:
+    description: Comma-separated Cirsie diff rules that fail the review
+    default: lint,instructions:+5%
+  upload-code-scanning:
+    description: Upload SARIF to GitHub code scanning in addition to the workflow artifact
+    default: 'false'
+  report-name:
+    description: Unique name for this comparison's workflow artifact and code scanning category
+    default: cirsie-review
+
+outputs:
+  sarif-path:
+    description: Runner path to the SARIF report
+    value: ${{ steps.review.outputs.sarif-path }}
+  markdown-path:
+    description: Runner path to the Markdown report
+    value: ${{ steps.review.outputs.markdown-path }}
+  exit-code:
+    description: Cirsie exit code (0 passed, 1 rule matched, 2 invalid input)
+    value: ${{ steps.review.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22'
+        package-manager-cache: false
+
+    - name: Compare circuits
+      id: review
+      shell: bash
+      env:
+        BASELINE: ${{ inputs.baseline }}
+        CANDIDATE: ${{ inputs.candidate }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        set -eu
+        cd "$GITHUB_WORKSPACE"
+        reports=$(mktemp -d "$RUNNER_TEMP/cirsie-XXXXXXXX")
+        cli="$GITHUB_ACTION_PATH/bin/cirsie.mjs"
+        workspace=$(pwd -P)
+        # Diagnostics may quote artifact text. Treat it as ordinary log data.
+        command_token=$(node -p 'require("node:crypto").randomUUID()')
+        echo "::stop-commands::$command_token"
+        trap 'echo "::$command_token::"' EXIT
+
+        # Only read regular artifacts in the checkout, including after following symlinks.
+        artifacts=()
+        for artifact in "$BASELINE" "$CANDIDATE"; do
+          if [[ "$artifact" = /* ]] || ! resolved=$(realpath -- "./$artifact") ||
+             [[ "$resolved" != "$workspace/"* || ! -f "$resolved" ]]; then
+            echo 'exit-code=2' >> "$GITHUB_OUTPUT"
+            echo 'Cirsie needs two regular files inside the checkout.' >&2
+            exit 2
+          fi
+          artifacts+=("./${resolved#"$workspace/"}")
+        done
+
+        status=0
+        node "$cli" diff "${artifacts[@]}" --sarif --fail-on "$FAIL_ON" > "$reports/results.sarif" || status=$?
+        echo "exit-code=$status" >> "$GITHUB_OUTPUT"
+        if (( status > 1 )); then exit "$status"; fi
+
+        node "$cli" diff "${artifacts[@]}" --markdown > "$reports/comparison.md"
+        if (( $(wc -c < "$reports/comparison.md") <= 1048576 )); then
+          cat "$reports/comparison.md"
+        else
+          head -n 12 "$reports/comparison.md"
+          echo
+          echo 'Download the workflow artifact for the full comparison. This report exceeds the GitHub step summary size limit.'
+        fi >> "$GITHUB_STEP_SUMMARY"
+
+        echo "sarif-path=$reports/results.sarif" >> "$GITHUB_OUTPUT"
+        echo "markdown-path=$reports/comparison.md" >> "$GITHUB_OUTPUT"
+
+    - name: Upload comparison reports
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.report-name }}-${{ github.run_attempt }}
+        path: |
+          ${{ steps.review.outputs.sarif-path }}
+          ${{ steps.review.outputs.markdown-path }}
+        if-no-files-found: error
+
+    - name: Upload SARIF to code scanning
+      if: inputs.upload-code-scanning == 'true'
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.review.outputs.sarif-path }}
+        category: ${{ inputs.report-name }}
+
+    - name: Apply the comparison gate
+      if: ${{ !cancelled() && steps.review.outputs.exit-code == '1' }}
+      shell: bash
+      run: exit 1

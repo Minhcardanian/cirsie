@@ -66,6 +66,20 @@ const checks = [
     return result.code === 1 && /mul count rose 0 → 1/.test(result.output)
       ? {code: 0, detail: 'catches the added mul'} : {code: 1, output: result.output, detail: 'gate did not fire'};
   }],
+  ['SARIF schema', async () => {
+    const {Validator} = await import('jsonschema');
+    const schema = JSON.parse(await readFile(path.join(root, 'tests/sarif/sarif-schema-2.1.0.json'), 'utf8'));
+    const validator = new Validator();
+    for (const argv of [['lint', 'tests/fixtures/synthetic-3.1-lint.zkir'],
+      ['diff', 'public/examples/baseline.zkir', 'tests/fixtures/synthetic-3.1-lint.zkir']]) {
+      const result = await cirsie(...argv, '--sarif');
+      if (result.code) return result;
+      const log = JSON.parse(result.output);
+      const checked = validator.validate(log, schema);
+      if (!checked.valid || log.runs[0].results.length !== 5) return {code: 1, output: checked.errors.join('\n') || 'Missing findings'};
+    }
+    return {code: 0, detail: 'lint and diff match the OASIS 2.1.0 schema'};
+  }],
   ['MCP handshake', async () => {
     const messages = [
       {jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}},

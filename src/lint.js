@@ -1,3 +1,5 @@
+import {canonicalJson} from './compare.js';
+
 // Structural lint: values that never reach a constraint, assertion, impact or output.
 // These are candidates for review, not proofs of a bug. Cirsie does not model the arithmetic,
 // so a value that only reaches a sink through a hash or selector still counts as anchored.
@@ -72,15 +74,21 @@ export function lintAnalysis({instructions, edges, data, decoder}) {
   return {status: 'complete', sinks: sinks.length, counts, findings};
 }
 
-/** Findings present in the candidate but not the baseline, keyed by code and subject, not position. */
-export function newFindings(before, after) {
+/** Match findings by named input or exact instruction content, including rows moved between builds. */
+export function newFindings(before, after, beforeRows, afterRows) {
   if (before.status !== 'complete' || after.status !== 'complete') return null;
-  const key = finding => `${finding.code}:${finding.input ?? ''}`;
-  const seen = new Map();
-  for (const finding of before.findings) seen.set(key(finding), (seen.get(key(finding)) ?? 0) + 1);
+  const key = (finding, rows) => finding.input !== undefined
+    ? JSON.stringify([finding.code, 'input', finding.input])
+    : JSON.stringify([finding.code, 'instruction', rows ? canonicalJson(rows[finding.instructionIndex]) : finding.instructionIndex]);
+  const remaining = new Map();
+  for (const finding of before.findings) {
+    const id = key(finding, beforeRows);
+    remaining.set(id, (remaining.get(id) ?? 0) + 1);
+  }
   return after.findings.filter(finding => {
-    const left = seen.get(key(finding)) ?? 0;
-    if (left) { seen.set(key(finding), left - 1); return false; }
-    return true;
+    const id = key(finding, afterRows), count = remaining.get(id) ?? 0;
+    if (!count) return true;
+    remaining.set(id, count - 1);
+    return false;
   });
 }

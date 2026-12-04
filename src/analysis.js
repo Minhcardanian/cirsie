@@ -100,7 +100,7 @@ export function compareArtifacts(baseline, candidate) {
   const metadata = compareMetadata(baseline, candidate);
   const metadataMatches = !metadata.version.changed && !metadata.commitment.changed
     && !metadata.inputs.changed && metadata.outputs.changed !== true;
-  const added = baseline.lint && candidate.lint ? newFindings(baseline.lint, candidate.lint) : null;
+  const added = baseline.lint && candidate.lint ? newFindings(baseline.lint, candidate.lint, baseline.data.instructions, candidate.data.instructions) : null;
   const lint = {baseline: baseline.lint?.status ?? 'unavailable', candidate: candidate.lint?.status ?? 'unavailable',
     newFindings: added};
   return {...result, counts, histogramDelta, lint, coverage: {
