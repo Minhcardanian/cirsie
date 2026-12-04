@@ -1,0 +1,43 @@
+name: Circuit review
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps: &review
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Review the smaller circuit
+        id: circuit
+        uses: ./
+        with:
+          baseline: public/examples/changed.zkir
+          candidate: public/examples/baseline.zkir
+          upload-code-scanning: ${{ github.event_name == 'push' }}
+      - name: Check the example reports
+        env:
+          SARIF_REPORT: ${{ steps.circuit.outputs.sarif-path }}
+          MARKDOWN_REPORT: ${{ steps.circuit.outputs.markdown-path }}
+        run: |
+          node -e 'const fs = require("node:fs"), assert = require("node:assert/strict");
+            const sarif = JSON.parse(fs.readFileSync(process.env.SARIF_REPORT, "utf8"));
+            assert.equal(sarif.version, "2.1.0");
+            assert.deepEqual(sarif.runs[0].results, []);
+            assert.match(fs.readFileSync(process.env.MARKDOWN_REPORT, "utf8"), /Instructions: 5 → 4/);'
+
+  main:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps: *review

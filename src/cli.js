@@ -1,3 +1,4 @@
+import {sarifReport} from './sarif.js';
 // Command-line front end for scripts, CI and agents. Every command can print JSON.
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -17,6 +18,7 @@ Commands
 Options
   --json                         Print machine-readable JSON
   --markdown                     diff: print the Markdown report
+  --sarif                        lint or diff: print SARIF 2.1.0
   --fail-on <rules>              lint: warning | note (alias info)
                                  diff: comma-separated changes, metadata, lint,
                                  opcode:<name>, instructions:+<n> or instructions:+<n>%
@@ -46,6 +48,7 @@ export function parseArgs(argv) {
     };
     if (arg === '--json') options.json = true;
     else if (arg === '--markdown') options.markdown = true;
+    else if (arg === '--sarif') options.sarif = true;
     else if (arg === '--fail-on') options.failOn.push(...value().split(',').map(rule => rule.trim()).filter(Boolean));
     else if (arg === '--direction') {
       options.direction = value();
@@ -154,6 +157,9 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
   try {
     const {command, args, options} = parseArgs(argv);
     if (options.help || !command) { write(usage); return command || options.help ? 0 : 2; }
+    if (options.sarif && (!['lint', 'diff'].includes(command) || options.json || options.markdown)) {
+      throw new UsageError('--sarif requires lint or diff and selects its own output format.');
+    }
     const load = file => {
       if (!file) throw new UsageError(`${command} needs an artifact path.`);
       return loadArtifact(file, {cwd, maxBytes: options.maxBytes, version});
@@ -169,7 +175,8 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
         for (const rule of failRules) if (!['warning', 'note', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or note, not ${rule}.`);
         const analysis = await load(args[0]);
         const {lint} = analysis;
-        write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
+        if (options.sarif) write(JSON.stringify(sarifReport(analysis, args[0], cwd)));
+        else write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
         const hit = failRules.includes('info') || failRules.includes('note') ? lint.findings.length
           : failRules.includes('warning') ? lint.counts.warning : 0;
         return hit ? 1 : 0;
@@ -179,7 +186,8 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
         const [baseline, candidate] = await Promise.all([load(args[0]), load(args[1])]);
         const comparison = compareArtifacts(baseline, candidate);
         const failures = diffFailures(baseline, candidate, comparison, failRules);
-        if (options.markdown) write(comparisonMarkdown(baseline, candidate, comparison));
+        if (options.sarif) write(JSON.stringify(sarifReport(candidate, args[1], cwd, {baseline, comparison})));
+        else if (options.markdown) write(comparisonMarkdown(baseline, candidate, comparison));
         else if (options.json) write(analysisJson(baseline, candidate, comparison));
         else write(diffText(baseline, candidate, comparison));
         for (const failure of failures) stderr.write(`fail-on: ${failure}\n`);

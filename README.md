@@ -139,6 +139,43 @@ cirsie trace build/zkir/update.zkir '#12' --direction backward --depth 3
 
 Every command takes `--json`, and `diff` also takes `--markdown`. The exit code is 0 on success, 1 when a `--fail-on` rule matches, and 2 for usage or input errors. `diff --fail-on` accepts `changes`, `metadata`, `lint`, `opcode:<name>` (the count rose), `instructions:+<n>` and `instructions:+<n>%`. Use it in CI to stop a source change from silently growing a circuit.
 
+### Gate a pull request and download its reports
+
+Compile both revisions of the same circuit and keep their artifacts inside the checkout. This workflow is copyable for repositories that track their circuit artifacts. Change `artifacts/update.zkir` to the path your team reviews. For compiler-generated artifacts, supply the output of each revision's build instead.
+
+```yaml
+name: Circuit review
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the pre-change circuit
+        id: baseline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          dir=$(mktemp -d .cirsie-baseline-XXXXXXXX)
+          git show "$BASE_SHA:artifacts/update.zkir" > "$dir/update.zkir"
+          echo "path=$dir/update.zkir" >> "$GITHUB_OUTPUT"
+      - uses: Minhcardanian/cirsie@main
+        with:
+          baseline: ${{ steps.baseline.outputs.path }}
+          candidate: artifacts/update.zkir
+          fail-on: lint,instructions:+5%
+          upload-code-scanning: 'false'
+```
+
+Pin the Cirsie action to the reviewed commit for your project. The default gate fails on a new lint finding or instruction growth above 5%. Each comparison adds Markdown to the job summary and uploads both Markdown and SARIF as a workflow artifact, including when a rule matches. Give each comparison a unique `report-name`. For code scanning on a trusted branch, grant the job `security-events: write` and enable `upload-code-scanning`. PR annotations require the reported lines to be in the checked-in diff. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
+
+Use `cirsie lint candidate.zkir --sarif` or `cirsie diff baseline.zkir candidate.zkir --sarif` locally. SARIF 2.1.0 uses each lint code as its rule ID. Locations use artifact paths relative to the working directory. ZKIR 2.0 inputs are recorded as a count, so input findings identify the file. A diff includes every candidate finding and marks it new or unchanged when both sides decode completely. Partial decodes add a tool notification. Gate failures also go to stderr and preserve the CLI exit status. [SARIF schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json)
+
 ### Agent tools (MCP)
 
 `cirsie mcp` serves read-only tools over stdio using the Model Context Protocol. Agents such as Claude Code can then inspect circuits directly:

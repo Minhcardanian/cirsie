@@ -29,3 +29,11 @@ The next milestone adds SARIF and exercises the comparison gate in GitHub Action
 The fresh reviewer verified the source pins and caught an unsupported claim in the MCP tool description. The code-review and simplify passes led to clearer missing-compiler guidance and use of the parser's coverage status. The possible source-attribution discrepancy was ruled out by byte comparison. A loaded test run exposed a watcher test that checked after a fixed 600 ms. It now waits for the real diagnostics update and retains the original assertions.
 
 The final full check passed 91 tests, compiled 14 clean and seven seeded circuits with zero unexpected or missed findings, and exercised the installed VSIX on VS Code 1.149.0. The cold webview check waits for its real render acknowledgment. The smoke profile disables unrelated AI features and the startup editor.
+
+## 2026-12-04 · CI reports
+
+The SARIF research pass verified the OASIS Errata 01 Draft 4 schema against its published bytes. The Actions research pass exercised report creation for clean, policy-failing, malformed and partially decoded artifacts, filenames with punctuation, and Markdown beyond GitHub's 1 MiB summary limit. The action keeps a downloadable copy of the full reports and enables code scanning explicitly in its trusted branch job. [SARIF standard](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/sarif-v2.1.0-errata01-os-complete.html) · [GitHub job summaries](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary)
+
+Fresh review identified moved instructions, null input signatures, encoded source paths, SARIF message braces and checkout-controlled temporary filenames. Exact instruction content is compared as a multiset so reordering the same rows does not open new findings. Tests exercise skipped lint, count-only 2.0 inputs, UTF-16 columns and CR line breaks. The code-review pass also identified the default upload permission. The simplify pass raised a possible runtime dependency, ruled out by invoking the CLI in a checkout without installed packages.
+
+The integrated full check passed 95 tests, the OASIS schema gate, all 21 corpus circuits, and the packaged extension on VS Code 1.149.0. The hosted workflow will exercise the pinned GitHub upload actions on main.

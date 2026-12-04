@@ -7,7 +7,9 @@
 /** @returns {{instructions: Span[], inputs: Span[]}} */
 export function locate(text) {
   const lineStarts = [0];
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n' || (text[i] === '\r' && text[i + 1] !== '\n')) lineStarts.push(i + 1);
+  }
   const position = offset => {
     let low = 0, high = lineStarts.length - 1;
     while (low < high) {
@@ -23,20 +25,31 @@ export function locate(text) {
   let lastString = '', pendingKey = '';
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
+    const parent = stack[stack.length - 1];
     if (char === '"') {
       let j = i + 1;
       while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      if (parent?.target) parent.target.push({start: position(i), end: position(j + 1)});
       lastString = text.slice(i + 1, j);
       i = j;
       continue;
     }
-    if (char === ':') { pendingKey = lastString; continue; }
-    const parent = stack[stack.length - 1];
+    if (char === ':') {
+      pendingKey = stack.length === 1 && lastString.includes('\\') ? JSON.parse('"' + lastString + '"') : lastString;
+      continue;
+    }
+    if (parent?.target && /[tfn0-9-]/.test(char)) {
+      const start = i;
+      while (i + 1 < text.length && !/[\s,\]]/.test(text[i + 1])) i++;
+      parent.target.push({start: position(start), end: position(i + 1)});
+      continue;
+    }
     const startsValue = char === '{' || char === '[';
     if (startsValue) {
       if (parent?.target && parent.elementStart === undefined) parent.elementStart = i;
       const target = stack.length === 1 && char === '[' && (pendingKey === 'instructions' || pendingKey === 'inputs')
         ? result[pendingKey] : undefined;
+      if (target) target.length = 0; // JSON.parse keeps the last occurrence of a repeated key.
       stack.push({kind: char === '{' ? 'object' : 'array', target});
       pendingKey = '';
       continue;
