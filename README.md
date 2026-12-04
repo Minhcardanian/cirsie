@@ -43,7 +43,7 @@ Start in the clone with the extension installed and Compact 0.36.1 available (`c
 
 1. In the project terminal, run `compact compile +0.36.1 --skip-zk tests/corpus/seeded/arithmetic.compact ./build`.
 2. Run **ZKIR Explorer: Open Baseline** and choose `build/zkir/sumTerms.zkir`. Open **ZKIR Explorer** in the Activity Bar and expand **Lint**. The circuit declares `%second.1` but never reads it.
-3. Select that finding. **Approximate Compact source** opens `second` on line 15 of `arithmetic.compact`. The return expression uses only `first`. The Problems panel keeps the exact ZKIR range and provides a related link to the Compact selection.
+3. Run **ZKIR Explorer: Explain a Lint Finding** and select the unused input. The graph says that no instruction reads it. Return to **Lint** and select that finding. **Approximate Compact source** opens `second` on line 15 of `arithmetic.compact`. The return expression uses only `first`. The Problems panel keeps the exact ZKIR range and provides a related link to the Compact selection.
 
 The compiler emits a JavaScript source map. Its ZKIR output omits row-to-source ranges. Cirsie matches an exported circuit name, then a parameter, local binding or unique witness call. Its weakest match opens the circuit declaration and says so. Choose the source when two files tie. With no match, the finding opens in ZKIR. Source search covers up to 40 Compact files in the artifact's workspace folder and reads up to 256 KiB per file. Standalone artifacts retain their exact ZKIR locations. [Compiler ZKIR printer](https://github.com/LFDT-Minokawa/compact/blob/7fa3a117c5e7efe9d2c51da04263e5f0b3509144/compiler/zkir-v3-passes/print-zkir-v3.ss#L29-L78)
 
@@ -55,9 +55,9 @@ The compiler emits a JavaScript source map. Its ZKIR output omits row-to-source 
 
 ### Find and trace an instruction
 
-The dependency view lists 200 instructions per page. Use the page buttons to reach the rest, or type an instruction number such as `#224` in the **Instruction number** box and press Enter. Typing `#224` in the search box also matches that exact instruction. Filter by opcode or decode state. When the selected instruction is hidden by a filter, the list says so and **Show in list** clears the filters. **←** and **→** move in file order. **⇤** and **⇥** move between matches in the current list.
+The dependency view renders the visible rows as you scroll. Arrow keys browse the list and Enter opens the focused instruction. **ZKIR Explorer: Go to Instruction #N** jumps from the Command Palette. Use the page buttons to reach the rest, or type an instruction number such as `#224` in the **Instruction number** box and press Enter. Typing `#224` in the search box also matches that exact instruction. Filter by opcode or decode state. When the selected instruction is hidden by a filter, the list says so and **Show in list** clears the filters. **←** and **→** move in file order. **⇤** and **⇥** move between matches in the current list.
 
-The trace shows the values an instruction **reads from** and the instructions that **read** its value. Lanes with more than 40 connections, and instructions with more than 40 operands, have **Show more** buttons. In a narrow editor the lanes stack on one rail. **Go to instruction details** jumps past a long trace.
+The trace shows the values an instruction **reads from** and the instructions that **read** its value. Each lane shows up to 40 neighbors at a time. Use **Previous** and **Next** to reach the rest. In a narrow editor the lanes stack on one rail. **Go to instruction details** jumps past a long trace.
 
 ### Compare two builds
 
@@ -254,7 +254,22 @@ Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`),
 
 ### Performance
 
-`node scripts/benchmark.mjs --chrome <path-to-chrome-headless-shell>` measures analysis, comparison, the worker round trip and webview rendering. On an AMD Ryzen 7 5800H with Node 22, a 10,000-instruction artifact took 364 ms in the analysis worker and 95 ms to render in the dependency view, and a 19,999-instruction artifact took 653 ms and 116 ms. Selection took under 5 ms at the 95th percentile in every case. These are reference figures, not guarantees. The transfer of the analysis into a VS Code webview was not measured separately.
+Private Party’s `claimFees` is the largest artifact in the 21-circuit corpus by bytes and instruction count. It has 7,385 bytes, 89 instructions and 34 edges. On a Ryzen 7 5800H with Node 22.13.1 and Chromium 149, median analysis took 15.0 ms, same-artifact comparison 9.9 ms and a fresh worker 140.2 ms. The real graph message was 32,338 bytes.
+
+| Viewport | First graph frame | Selection p95 across 88 moves | Most list rows mounted |
+| --- | ---: | ---: | ---: |
+| 1200 × 900 | 85.9 ms | 23.0 ms | 26 |
+| 375 × 800 | 70.6 ms | 22.5 ms | 8 |
+
+Reproduce with `node scripts/benchmark.mjs --artifact build/zkir/claimFees.zkir --chrome /path/to/chromium`. Frame timings include connector layout and exclude VS Code IPC and display paint.
+
+### Explain a finding and inspect a change
+
+Choose **Explain finding** in the lint panel to follow its forward path. The graph marks the last readers and reports any omitted nodes. The extension shows up to 200 downstream nodes. The browser preview shows up to 80 nodes and 120 links. In a comparison report, the signed opcode chart shows relative changes. Follow a baseline or candidate instruction number to inspect that side of the comparison.
+
+### Prepare release packages
+
+Cirsie-owned code uses Apache-2.0. The extension package is private. Run `npm pack ./packages/cli --pack-destination /path/to/output` to prepare the standalone CLI. To stage the VSIX, CLI tarball, Marketplace preview and two screenshots together, run `npm run package:release -- --out /path/to/output --graph /path/to/graph.png --comparison /path/to/comparison.png`. The VSIX is for both VS Code Marketplace and Open VSX. The placeholder publisher is `local-zkir`. The public listing expects the PNGs as assets of the corresponding versioned GitHub release.
 
 ### Development checks
 

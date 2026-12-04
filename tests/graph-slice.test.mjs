@@ -65,6 +65,16 @@ test('inspecting a slice node keeps the slice and offers a way back', () => {
   dom.window.close();
 });
 
+test('reloading a shorter artifact keeps the forward slice on an existing instruction', () => {
+  const {get, type, window, dom} = openGraph(branching, 3);
+  type('trace-mode', 'forward');
+  window.dispatchEvent(new window.MessageEvent('message', {data: {type: 'load', name: 'short.zkir', selected: 3,
+    circuit: {instructions: [{raw: {op: 'assert'}, operands: [], definitions: [], decoded: true}],
+      edges: [], status: 'complete', warningCount: 0, version: '3.1'}}}));
+  assert.match(get('slice-title').textContent, /Forward slice from #0\s+assert/);
+  dom.window.close();
+});
+
 test('the node budget truncates large slices and says so', () => {
   const instructions = [{op: 'add', a: '%x', b: '0x01', output: '%root'}];
   for (let i = 1; i <= 250; i++) instructions.push({op: 'add', a: '%root', b: '0x01', output: `%c${i}`});
@@ -85,5 +95,30 @@ test('a partial decode is labelled on the slice and its nodes', () => {
   type('trace-mode', 'forward');
   assert.match(get('slice-summary').textContent, /Partial decode: the slice can be missing dependencies/);
   assert.match(nodes(window)[0], /#2\s+neg · partial decode/);
+  dom.window.close();
+});
+
+test('explaining a lint finding marks the actual last reader or reports an unused root input', () => {
+  const circuit = {version: {major: 3, minor: 1}, do_communications_commitment: false, outputs: [],
+    inputs: [{name: '%x', type: 'Scalar<BLS12-381>'}, {name: '%reserved', type: 'Scalar<BLS12-381>'}],
+    instructions: [{op: 'neg', a: '%x', output: '%a'}, {op: 'neg', a: '%a', output: '%b'}]};
+  const {get, dom, window} = openGraph(circuit);
+  const explain = subject => {
+    get('lint-chip').click();
+    const item = [...get('lint-list').querySelectorAll('li')].find(li => li.querySelector('.finding-message').textContent.includes(subject));
+    [...item.querySelectorAll('button')].find(button => button.textContent === 'Explain finding').click();
+    assert.equal(window.document.activeElement, get('slice-title'));
+  };
+  explain('Input %x ');
+  assert.match(get('slice-title').textContent, /%x/);
+  assert.equal(get('slice-body').querySelectorAll('.finding-path').length, 2);
+  assert.match(get('slice-body').querySelector('.dead-end').textContent, /#1.*no readers/);
+  explain('Input %reserved ');
+  assert.match(get('slice-summary').textContent, /has no reader.*stops here/);
+  assert.equal(get('slice-body').children.length, 0);
+  window.dispatchEvent(new window.MessageEvent('message', {data: {type: 'select', selected: 1}}));
+  assert.equal(get('slice').hidden, true);
+  assert.equal(get('trace-board').hidden, false);
+  assert.match(get('heading').textContent, /#1/);
   dom.window.close();
 });

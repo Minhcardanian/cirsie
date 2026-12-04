@@ -207,11 +207,12 @@ export function comparisonMarkdown(baseline, candidate, comparison) {
   const {changes, histogramDelta, counts, fallback} = comparison;
   const detail = changes.slice(0, 100).map(({beforeIndex, afterIndex}) => {
     const before = baseline.data.instructions[beforeIndex], after = candidate.data.instructions[afterIndex];
-    const title = before ? `Baseline #${beforeIndex}` : `Added at candidate #${afterIndex}`;
+    const title = [before && `Baseline #${beforeIndex}`, after && `Candidate #${afterIndex}`].filter(Boolean).join(' · ');
     return `### ${title}\n\nBaseline\n\n${codeBlock(before)}\n\nCandidate\n\n${codeBlock(after)}`;
   });
+  const largestDelta = histogramDelta.reduce((max, row) => Math.max(max, Math.abs(row.delta)), 1);
   const rows = histogramDelta.slice(0, 100).map(({opcode, before, after, delta}) =>
-    `| ${escapeMarkdown(opcode.slice(0, 120))}${opcode.length > 120 ? '…' : ''} | ${before} | ${after} | ${delta} |`);
+    `| ${escapeMarkdown(opcode.slice(0, 120))}${opcode.length > 120 ? '…' : ''} | ${before} | ${after} | ${delta} | ${delta < 0 ? "−" : "+"}${"█".repeat(Math.max(1, Math.round(12 * Math.abs(delta) / largestDelta)))} |`);
   const coverage = [baseline, candidate].map(({decoder, diagnostics}) =>
     `${decoder.status} (${diagnostics.length} diagnostics; schema ${decoder.revision})`).join(' → ');
   return [
@@ -228,8 +229,8 @@ export function comparisonMarkdown(baseline, candidate, comparison) {
     'Matches compare parsed JSON, preserving array order and identifier spelling. Position-based results can include shifted instructions. This structural comparison makes no claim about equivalence or proof cost.',
     ...metadataLines(comparison),
     ...lintLines(baseline, candidate, comparison),
-    '## Opcode counts\n\n| Opcode | Baseline | Candidate | Change |\n| --- | ---: | ---: | ---: |\n' +
-      (rows.join('\n') || '| No count changes | | | |') +
+    '## Opcode counts\n\n| Opcode | Baseline | Candidate | Change | Relative change |\n| --- | ---: | ---: | ---: | --- |\n' +
+      (rows.join('\n') || '| No count changes | | | | |') +
       (histogramDelta.length > 100 ? '\n\nShowing the first 100 opcode changes.' : ''),
     `## Changed instructions\n\n${detail.join('\n\n') || 'No instruction differences.'}` +
       (changes.length > 100 ? `\n\nShowing the first 100 of ${changes.length} instruction differences. The JSON export lists every difference.` : ''),

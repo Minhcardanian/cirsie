@@ -72,3 +72,14 @@ pre { max-width: 100%; overflow: auto; }
 .detail .lintnote { text-transform: none; letter-spacing: 0; font-size: 12px; color: #3d2a0c; background: #fffaf0; border-left: 2px solid #b25e00; padding: 6px 10px; margin: 10px 0 0; }
 .detail .lintnote[data-severity="info"] { border-left-color: #4657d8; color: #26344b; background: #f3f5ff; }
 @media (max-width: 650px) { .lintbox { padding-left: 16px; padding-right: 16px; } }
+
+.diff-links { display: flex; flex-wrap: wrap; gap: 0.7rem; align-items: start; }
+.opcounts meter { width: 5rem; max-width: 100%; accent-color: #3446c9; }
+.graphhead h3:focus-visible { outline: 2px solid #3446c9; outline-offset: 2px; }
+
+.graph .react-flow__node.finding-path { border-left: 3px solid #805100; }
+.graph .react-flow__node.dead-end { border: 2px solid #805100; background: #fff3d7; }
+.graphhead small button { margin-left: 0.7rem; }
+
+.comparetitle p, .comparison p, .metrics small, .meta span, .graphhead small { color: #526077; }
+.opcounts b { color: #3746a6; }

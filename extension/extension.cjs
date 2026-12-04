@@ -664,12 +664,13 @@ async function activate(context) {
     const describe = source => source && {name: source.artifact.name, version: source.artifact.zkirVersion,
       status: source.decoder.status, hash: shortHash(source)};
     graph.panel.webview.postMessage({type: 'load', name: artifact.name, side, selected: graph.selected[side],
+      explain: graph.explain?.analysis === analysis ? graph.explain.finding : undefined,
       sides: {baseline: describe(baseline), candidate: describe(candidateResult?.analysis)},
       circuit: {
         version: artifact.zkirVersion, status: decoder.status, warningCount: analysis.diagnostics.length,
         lint: {status: lint.status, counts: lint.counts, revision: sourceCatalogs.get(analysis)?.revision, acceptedCount: lint.accepted?.length ?? 0, findings: lint.findings.slice(0, 500)
           .map(finding => ({severity: finding.severity, code: finding.code, message: finding.message, instructionIndex: finding.instructionIndex,
-            sourceLabel: sourceLabel(sourceMatches(analysis, finding))}))},
+            input: finding.input, sourceLabel: sourceLabel(sourceMatches(analysis, finding))}))},
         instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions,
           decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index),
           ...(findings.has(row.index) ? {findings: findings.get(row.index)} : {})})),
@@ -680,8 +681,8 @@ async function activate(context) {
   const resourceRoot = vscode.Uri.joinPath(context.extensionUri, 'extension');
   const webOptions = {enableScripts: true, localResourceRoots: [resourceRoot]};
 
-  function setupGraph(panel, selected, side = 'baseline') {
-    const view = {panel, side, selected: {baseline: 0, candidate: 0}, ready: false};
+  function setupGraph(panel, selected, side = 'baseline', explain) {
+    const view = {panel, side, explain, selected: {baseline: 0, candidate: 0}, ready: false};
     view.selected[side] = selected;
     graph = view;
     const web = panel.webview;
@@ -699,6 +700,9 @@ async function activate(context) {
         view.selected[view.side] = message.index;
         // The webview reports a selection only after drawing it, so this marks a completed render.
         view.rendered = {side: view.side, index: message.index, name: analysisFor(view.side).artifact.name};
+      } else if (message?.type === 'explained' && typeof message.root === 'string') {
+        view.explainedRoot = message.root;
+        view.explain = undefined;
       } else if (message?.type === 'side' && ['baseline', 'candidate'].includes(message.side) &&
                  analysisFor(message.side)) {
         view.side = message.side;
@@ -774,7 +778,12 @@ async function activate(context) {
     <p id="filter-notice" class="filter-notice" role="status" hidden>
       <span id="filter-notice-text"></span> <button id="reveal" type="button">Show in list</button>
     </p>
-    <div id="list" class="instruction-list"></div>
+    <div id="list" class="instruction-list" role="listbox" aria-label="Instructions" tabindex="0">
+      <div id="list-track" role="presentation">
+        <span id="list-unit" aria-hidden="true"></span><div id="list-window" role="presentation"></div>
+      </div>
+      <p id="list-empty" class="muted" hidden>No matching instructions.</p>
+    </div>
     <nav id="pager" class="pager" aria-label="Instruction pages" hidden>
       <button id="page-prev" type="button" aria-label="Previous page">‹</button>
       <span id="page-status" aria-live="polite"></span>
@@ -856,26 +865,61 @@ async function activate(context) {
     const {side, index: requested} = parseTarget(argument);
     if (!baseline) return vscode.window.showInformationMessage('Open a baseline circuit first.');
     if (side === 'candidate' && !candidateResult) return vscode.window.showInformationMessage('Open a candidate first.');
-    const count = analysisFor(side).instructions.length;
+    const analysis = analysisFor(side);
+    const finding = analysis.lint.findings[argument?.findingIndex];
+    const explain = finding && {analysis, finding: {input: finding.input, instructionIndex: finding.instructionIndex}};
+    const count = analysis.instructions.length;
     const index = Math.max(0, Math.min(requested, count - 1));
     if (graph) {
       const sameSide = graph.side === side;
       graph.side = side;
       graph.selected[side] = index;
+      graph.explain = explain;
+      graph.explainedRoot = undefined;
       graph.panel.reveal(vscode.ViewColumn.Active);
       if (graph.ready) {
-        if (sameSide) graph.panel.webview.postMessage({type: 'select', selected: index});
+        if (sameSide) graph.panel.webview.postMessage({type: 'select', selected: index, ...(explain ? {explain: explain.finding} : {})});
         else publishGraph();
       }
       return;
     }
     setupGraph(vscode.window.createWebviewPanel('zkirGraph', 'Circuit dependencies',
-      vscode.ViewColumn.Active, webOptions), index, side);
+      vscode.ViewColumn.Active, webOptions), index, side, explain);
   }
 
   function report(uri) {
-    return reports.get(uri.toString())
-      ?? '# Circuit comparison\n\nThis comparison is no longer available. Run Compare with Candidate again.\n';
+    return reports.get(uri.toString()) ?? '# Circuit comparison\n\nThis comparison is no longer available. Run Compare with Candidate again.\n';
+  }
+
+  const reportLinks = {
+    provideDocumentLinks(document) {
+      const generation = candidateResult?.generation;
+      if (generation === undefined || document.uri.toString() !== reportUri(generation).toString()) return [];
+      const links = [];
+      for (let line = 0; line < document.lineCount; line++) {
+        const title = document.lineAt(line).text;
+        if (!/^### (?:Baseline|Candidate) #\d+/.test(title)) continue;
+        for (const match of title.matchAll(/(Baseline|Candidate) #(\d+)/g)) {
+          const side = match[1].toLowerCase(), index = Number(match[2]);
+          const target = vscode.Uri.parse('command:zkirExplorer.openReportInstruction?' +
+            encodeURIComponent(JSON.stringify([{generation, side, index}])));
+          const link = new vscode.DocumentLink(new vscode.Range(line, match.index, line, match.index + match[0].length), target);
+          link.tooltip = `Inspect ${side} instruction #${index} in the graph`;
+          links.push(link);
+        }
+      }
+      return links;
+    },
+  };
+  function openReportInstruction(target) {
+    if (!candidateResult || target?.generation !== candidateResult.generation) {
+      return vscode.window.showInformationMessage('This comparison has been replaced. Open the current report to inspect its graph.');
+    }
+    const {side, index} = target;
+    const field = side === 'baseline' ? 'beforeIndex' : side === 'candidate' ? 'afterIndex' : undefined;
+    if (field && Number.isSafeInteger(index) && candidateResult.comparison.changes.some(change => change[field] === index)) {
+      openGraph({side, index});
+    }
   }
 
   async function compare(uri) {
@@ -920,6 +964,31 @@ async function activate(context) {
   function switchSide() {
     if (!candidateResult) return vscode.window.showInformationMessage('Open a candidate first.');
     openGraph({side: graph?.side === 'candidate' ? 'baseline' : 'candidate', index: graph?.selected[graph.side === 'candidate' ? 'baseline' : 'candidate'] ?? 0});
+  }
+
+  async function goToInstruction(argument) {
+    const side = graph?.side ?? 'baseline', analysis = analysisFor(side);
+    const count = analysis?.instructions.length ?? 0;
+    if (!count) return vscode.window.showInformationMessage('Open a circuit with instructions first.');
+    const parse = value => /^#?(\d+)$/.exec(String(value).trim());
+    const validate = value => {
+      const match = parse(value);
+      if (!match || Number(match[1]) >= count) return `Enter an instruction number from 0 to ${count - 1}.`;
+    };
+    const value = argument ?? await vscode.window.showInputBox({title: 'Go to instruction', prompt: `Enter 0–${count - 1} in the ${side} circuit.`, validateInput: validate});
+    if (value === undefined || validate(value) || analysisFor(side) !== analysis) return;
+    return openGraph({side, index: Number(parse(value)[1])});
+  }
+
+  async function explainActiveFinding(argument) {
+    const side = graph?.side ?? 'baseline', analysis = analysisFor(side);
+    const entries = analysis?.lint.findings ?? [];
+    if (!entries.length) return vscode.window.showInformationMessage('This circuit has no active lint findings.');
+    const choice = Number.isInteger(argument) ? {index: argument}
+      : await vscode.window.showQuickPick(entries.map((f, index) => ({label: f.message, description: f.code, index})),
+        {placeHolder: 'Choose a finding to trace to its last reader'});
+    if (!choice || analysisFor(side) !== analysis || !entries[choice.index]) return;
+    return openGraph({side, index: entries[choice.index].instructionIndex ?? 0, findingIndex: choice.index});
   }
 
   async function inspectChange(argument) {
@@ -1048,6 +1117,7 @@ async function activate(context) {
       if (event.affectsConfiguration('zkirExplorer.autoReload')) watchArtifacts();
     }),
     {dispose: () => { clearTimeout(reloadTimer); for (const watcher of watchers) watcher.dispose(); }},
+    vscode.languages.registerDocumentLinkProvider({scheme: 'zkir-report'}, reportLinks),
     vscode.languages.registerHoverProvider({pattern: '**/*.zkir'}, hovers),
     vscode.languages.registerDefinitionProvider({pattern: '**/*.zkir'}, definitions),
     vscode.workspace.registerTextDocumentContentProvider('zkir-report', {provideTextDocumentContent: report}),
@@ -1060,10 +1130,13 @@ async function activate(context) {
     vscode.commands.registerCommand('zkirExplorer.openFile', uri => load(uri)),
     vscode.commands.registerCommand('zkirExplorer.openFinding', openFinding),
     vscode.commands.registerCommand('zkirExplorer.inspect', argument => openGraph(argument)),
+    vscode.commands.registerCommand('zkirExplorer.goToInstruction', goToInstruction),
+    vscode.commands.registerCommand('zkirExplorer.explainFinding', explainActiveFinding),
     vscode.commands.registerCommand('zkirExplorer.graph', () => openGraph()),
     vscode.commands.registerCommand('zkirExplorer.reload', () => reload()),
     vscode.commands.registerCommand('zkirExplorer.clearCandidate', clearCandidate),
     vscode.commands.registerCommand('zkirExplorer.switchSide', switchSide),
+    vscode.commands.registerCommand('zkirExplorer.openReportInstruction', openReportInstruction),
     vscode.commands.registerCommand('zkirExplorer.inspectChange', inspectChange),
     vscode.commands.registerCommand('zkirExplorer.compare', compare),
     vscode.commands.registerCommand('zkirExplorer.exportJson', destination => exportReport('json', destination)),
@@ -1081,7 +1154,7 @@ async function activate(context) {
       baseline: baseline?.artifact.name, candidate: candidateResult?.analysis.artifact.name,
       notice: session.notice,
       graph: graph && {ready: graph.ready, side: graph.side, selected: {...graph.selected},
-        rendered: graph.rendered && {...graph.rendered}},
+        explainedRoot: graph.explainedRoot, rendered: graph.rendered && {...graph.rendered}},
     }),
   };
 }

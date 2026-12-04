@@ -1,6 +1,6 @@
 {
   "name": "cirsie",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Inspect compiled Midnight circuits, trace lint findings and compare builds.",
   "author": { "name": "Cirsie contributors" },
   "license": "Apache-2.0",

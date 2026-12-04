@@ -1,0 +1,25 @@
+{
+  "name": "cirsie",
+  "version": "0.5.0",
+  "description": "Inspect, lint, trace and compare compiled Midnight circuits from a terminal or an MCP client.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "cirsie": "./dist/cirsie.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist/cirsie.mjs",
+    "LICENSE"
+  ],
+  "scripts": {
+    "prepack": "node build.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Minhcardanian/cirsie.git",
+    "directory": "packages/cli"
+  }
+}

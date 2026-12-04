@@ -51,6 +51,16 @@ exports.run = async function () {
   assert.match(text, /longest common subsequence/);
   assert.match(text, /## Signature and flags/);
 
+  const links = await vscode.commands.executeCommand('vscode.executeLinkProvider', document.uri);
+  const graphLink = links.find(link => link.target?.path === 'zkirExplorer.openReportInstruction' &&
+    JSON.parse(decodeURIComponent(link.target.query))[0].side === 'candidate');
+  assert.ok(graphLink, 'the installed report should link a candidate change');
+  const [targetRow] = JSON.parse(decodeURIComponent(graphLink.target.query));
+  await vscode.commands.executeCommand(graphLink.target.path, targetRow);
+  await until(() => state().graph.rendered?.side === 'candidate' && state().graph.rendered.index === targetRow.index,
+    'the report link should open the changed candidate instruction');
+  await vscode.commands.executeCommand('zkirExplorer.inspect', {side: 'baseline', index: 2});
+  await until(() => state().graph.rendered.side === 'baseline', 'return to the earlier baseline selection');
   // Candidate selection: switch the graph to the candidate and wait for it to render.
   await vscode.commands.executeCommand('zkirExplorer.switchSide');
   await until(() => state().graph.rendered?.side === 'candidate' && state().graph.rendered.name === 'changed.zkir',
@@ -177,6 +187,11 @@ async function compiledWalkthrough(folder) {
   await vscode.commands.executeCommand('zkirExplorer.openFile', artifact);
   const finding = await until(() => vscode.languages.getDiagnostics(artifact).find(d => d.code === 'unused_input'),
     'the compiled example should flag the second parameter');
+  await vscode.commands.executeCommand('zkirExplorer.goToInstruction', '#2');
+  const api = await vscode.extensions.getExtension('local-zkir.ledger-zkir-explorer').activate();
+  await until(() => api.snapshot().graph?.rendered?.index === 2, 'Go to instruction should reach #2');
+  await vscode.commands.executeCommand('zkirExplorer.explainFinding', 0);
+  await until(() => api.snapshot().graph?.explainedRoot === 'input:%second.1', 'the webview should explain the unused input');
   assert.match(finding.message, /%second\.1.*never read/);
   assert.match(finding.relatedInformation[0].message, /Approximate Compact source.*parameter second/);
   await vscode.commands.executeCommand('zkirExplorer.openFinding', {side: 'baseline', findingIndex: 0});

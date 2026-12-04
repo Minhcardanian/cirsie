@@ -5,7 +5,8 @@
 !public/examples/baseline.zkir
 !public/examples/changed.zkir
 !public/examples/branching.zkir
-!README.md
+!LICENSE
+!CHANGELOG.md
 !package.json
 !src/schema.js
 !src/analysis.js
