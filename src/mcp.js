@@ -1,3 +1,5 @@
+import {applyConfig} from './config.js';
+import {readProjectConfig} from './config-node.js';
 // Model Context Protocol server over stdio: newline-delimited JSON-RPC 2.0.
 // Tools return compact, bounded JSON so an agent can inspect large circuits without flooding its context.
 import {compareArtifacts} from './analysis.js';
@@ -47,7 +49,8 @@ function summary(analysis) {
   inputs: facts.inputs, outputs: facts.outputs, instructions: facts.instructions, edges: analysis.edges.length,
   communicationsCommitment: facts.communicationsCommitment, opcodes: facts.opcodes,
   diagnostics: {count: diagnostics.length, first: diagnostics.slice(0, 20)},
-  lint: {status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}), counts: lint.counts, sinks: lint.sinks}};
+  lint: {status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}), counts: lint.counts, sinks: lint.sinks,
+    ...(lint.accepted ? {acceptedCount: lint.accepted.length, unmatched: lint.unmatched.slice(0, 100), unmatchedCount: lint.unmatched.length} : {})}};
 }
 
 function describeRow(analysis, index) {
@@ -55,11 +58,14 @@ function describeRow(analysis, index) {
 }
 
 export function createToolRunner({cwd = process.cwd(), version = '0.0.0'} = {}) {
-  const load = file => {
-    if (typeof file !== 'string' || !file) throw new TypeError('path must be a non-empty string.');
-    return loadArtifact(file, {cwd, version});
-  };
   return async function call(name, args = {}) {
+    let policy;
+    const load = async file => {
+      if (typeof file !== 'string' || !file) throw new TypeError('path must be a non-empty string.');
+      policy ??= readProjectConfig(cwd);
+      const [analysis, config] = await Promise.all([loadArtifact(file, {cwd, version}), policy]);
+      return applyConfig(analysis, config);
+    };
     switch (name) {
       case 'analyze_zkir':
         return summary(await load(args.path));
@@ -69,6 +75,8 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0'} = {}) 
         const {lint} = analysis;
         return {artifact: analysis.artifact.name, status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}),
           counts: lint.counts, sinks: lint.sinks, findings: lint.findings.slice(0, limit),
+          ...(lint.accepted ? {accepted: lint.accepted.slice(0, limit), acceptedCount: lint.accepted.length,
+            unmatched: lint.unmatched.slice(0, limit), unmatchedCount: lint.unmatched.length} : {}),
           omitted: Math.max(0, lint.findings.length - limit)};
       }
       case 'compare_zkir': {
@@ -79,6 +87,9 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0'} = {}) 
           instructions: {before: baseline.summary.instructions, after: candidate.summary.instructions},
           counts: comparison.counts, method: comparison.method, approximate: Boolean(comparison.fallback),
           provenance: comparison.provenance, metadata: comparison.metadata, histogramDelta: comparison.histogramDelta,
+          ...(baseline.lint.unmatched || candidate.lint.unmatched ? {unmatched: {
+            baseline: baseline.lint.unmatched?.slice(0, 100) ?? [], candidate: candidate.lint.unmatched?.slice(0, 100) ?? []},
+            unmatchedCount: {baseline: baseline.lint.unmatched?.length ?? 0, candidate: candidate.lint.unmatched?.length ?? 0}} : {}),
           newLintFindings: comparison.lint.newFindings, fieldsMatch: comparison.fieldsMatch,
           changes: comparison.changes.slice(0, limit).map(({beforeIndex, afterIndex}) => ({
             before: describeRow(baseline, beforeIndex), after: describeRow(candidate, afterIndex)})),
@@ -111,6 +122,7 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0'} = {}) 
           producers: analysis.edges.filter(edge => edge.target === id).map(({source, label, field}) => ({source, label, field})),
           consumers: analysis.edges.filter(edge => edge.source === id).slice(0, 200).map(({target, label, field}) => ({target, label, field})),
           diagnostics: analysis.diagnostics.filter(diagnostic => diagnostic.instructionIndex === index),
+          ...(analysis.lint.accepted ? {accepted: analysis.lint.accepted.filter(f => f.instructionIndex === index)} : {}),
           lint: analysis.lint.findings.filter(finding => finding.instructionIndex === index)};
       }
       default:

@@ -1,3 +1,5 @@
+import {applyConfig, describeSelector} from './config.js';
+import {readProjectConfig} from './config-node.js';
 import {sarifReport} from './sarif.js';
 // Command-line front end for scripts, CI and agents. Every command can print JSON.
 import {readFile} from 'node:fs/promises';
@@ -105,6 +107,7 @@ function lintText(analysis) {
   if (lint.status === 'skipped') return `${analysis.artifact.name}: lint skipped because the artifact only partly decoded.`;
   const lines = [`${analysis.artifact.name}: ${plural(lint.counts.warning, 'warning')}, ${plural(lint.counts.info, 'note')}` +
     `, checked against ${plural(lint.sinks, 'sink')} (constraints, assertions, impacts and outputs)`];
+  if (lint.accepted?.length) lines.push(`  ${plural(lint.accepted.length, 'accepted finding')} (.cirsie.json)`);
   for (const finding of lint.findings) {
     lines.push(`  ${(finding.severity === 'info' ? 'note' : finding.severity).padEnd(7)} ${finding.code.padEnd(22)} ${finding.message}`);
   }
@@ -160,9 +163,16 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
     if (options.sarif && (!['lint', 'diff'].includes(command) || options.json || options.markdown)) {
       throw new UsageError('--sarif requires lint or diff and selects its own output format.');
     }
-    const load = file => {
+    let policy;
+    const load = async (file, reportUnmatched = true) => {
       if (!file) throw new UsageError(`${command} needs an artifact path.`);
-      return loadArtifact(file, {cwd, maxBytes: options.maxBytes, version});
+      policy ??= readProjectConfig(cwd);
+      const [raw, config] = await Promise.all([loadArtifact(file, {cwd, maxBytes: options.maxBytes, version}), policy]);
+      const analysis = applyConfig(raw, config);
+      for (const entry of reportUnmatched ? analysis.lint.unmatched ?? [] : []) {
+        stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
+      }
+      return analysis;
     };
     const failRules = options.failOn;
     switch (command) {
@@ -183,7 +193,7 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
       }
       case 'diff': {
         if (args.length < 2) throw new UsageError('diff needs a baseline and a candidate.');
-        const [baseline, candidate] = await Promise.all([load(args[0]), load(args[1])]);
+        const [baseline, candidate] = await Promise.all([load(args[0], false), load(args[1])]);
         const comparison = compareArtifacts(baseline, candidate);
         const failures = diffFailures(baseline, candidate, comparison, failRules);
         if (options.sarif) write(JSON.stringify(sarifReport(candidate, args[1], cwd, {baseline, comparison})));

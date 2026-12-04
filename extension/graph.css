@@ -354,6 +354,7 @@ pre { padding: 10px; background: var(--vscode-textCodeBlock-background); border-
 }
 /* Text stays in the theme foreground; severity colours only borders and markers, which need 3:1, not 4.5:1. */
 .lint-chip[aria-disabled="true"] { cursor: default; }
+.lint-chip[data-state="clear"] { color: var(--vscode-foreground); }
 .lint-chip[data-state="warning"] { color: var(--vscode-foreground); border-color: var(--vscode-editorWarning-foreground); }
 .lint-chip[data-state="info"] { color: var(--vscode-foreground); border-color: var(--vscode-editorInfo-foreground, var(--accent)); }
 .lint-chip[data-state="warning"]::before, .lint-chip[data-state="info"]::before { content: "▲ "; color: var(--vscode-editorWarning-foreground); }

@@ -25,7 +25,9 @@ export function editorApis(record = {}) {
       registerDefinitionProvider: (_, provider) => { record.definitionProvider = provider; return disposable(); },
     },
     createFileSystemWatcher: pattern => {
-      const watcher = {pattern, listeners: [], disposed: false,
+      const watcher = {pattern, listeners: [], created: [], deleted: [], disposed: false,
+        onDidCreate: listener => { watcher.created.push(listener); return disposable(); },
+        onDidDelete: listener => { watcher.deleted.push(listener); return disposable(); },
         onDidChange: listener => { watcher.listeners.push(listener); return disposable(); },
         dispose() { watcher.disposed = true; }};
       record.watchers.push(watcher);

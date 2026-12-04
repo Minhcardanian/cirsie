@@ -11,7 +11,12 @@ async function run() {
       return;
     }
 
-    const analysis = await analyzeArtifact(bytes, name, version, maxBytes, webcrypto);
+    let analysis = await analyzeArtifact(bytes, name, version, maxBytes, webcrypto);
+    if (workerData.config) {
+      const {applyConfig} = await import('../src/config.js');
+      analysis = applyConfig(analysis, workerData.config);
+    }
+    if (workerData.configError) analysis.lint.configError = workerData.configError;
     const comparison = baseline ? compareArtifacts(baseline, analysis) : undefined;
     const markdown = comparison ? comparisonMarkdown(baseline, analysis, comparison) : undefined;
     parentPort.postMessage({analysis, comparison, markdown});

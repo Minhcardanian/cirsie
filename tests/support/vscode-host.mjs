@@ -13,6 +13,7 @@ export function createHost() {
     commands: new Map(), contexts: new Map(), documents: [], posted: [], infos: [], errors: [],
     state: new Map(), exported: new Map(), gates: new Map(),
     receive: undefined, tree: undefined, serializer: undefined, provider: undefined,
+    folders: [], autoReload: true,
     saveDialog: async () => undefined, quickPick: async items => items[0],
   };
   class EventEmitter { event = () => {}; fire() {} dispose() {} }
@@ -37,7 +38,11 @@ export function createHost() {
     ...editor, ViewColumn: {Active: 1},
     Uri: {joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)), parse: uri},
     workspace: {
-      getConfiguration: () => ({get: () => 4 * 1024 * 1024}),
+      getConfiguration: () => ({get: key => key === 'autoReload' ? host.autoReload : 4 * 1024 * 1024}),
+      getWorkspaceFolder: file => host.folders.find(folder => file.fsPath === folder.uri.fsPath ||
+        file.fsPath.startsWith(folder.uri.fsPath + path.sep)),
+      onDidChangeWorkspaceFolders: callback => { host.foldersChanged = callback; return disposable(); },
+      onDidChangeConfiguration: callback => { host.configChanged = callback; return disposable(); },
       fs: {
         stat: async file => stat(file.fsPath),
         readFile: gated,

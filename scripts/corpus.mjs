@@ -5,7 +5,8 @@ import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {analyzeArtifact} from '../src/analysis.js';
+import {analyzeArtifact, compareArtifacts} from '../src/analysis.js';
+import {diffFailures} from '../src/cli.js';
 
 const corpus = fileURLToPath(new URL('../tests/corpus/', import.meta.url));
 const compiler = '0.36.1';
@@ -42,6 +43,10 @@ async function check(group, work) {
       const analysis = await analyzeArtifact(await readFile(path.join(artifacts, name + '.zkir')), name, 'corpus');
       assert.equal(analysis.decoder.status, 'complete', `${label}: incomplete decoder coverage`);
       assert.equal(analysis.lint.status, 'complete', `${label}: lint skipped`);
+      const formatted = new TextEncoder().encode(JSON.stringify(JSON.parse(await readFile(path.join(artifacts, name + '.zkir'), 'utf8'))));
+      const rebuilt = await analyzeArtifact(formatted, name, 'corpus');
+      assert.deepEqual(diffFailures(analysis, rebuilt, compareArtifacts(analysis, rebuilt), ['lint', 'instructions:+5%']),
+        [], `${label}: formatting changed the CI gate`);
       const expected = expectations[name].map(subject);
       if (group === 'seeded') assert.ok(expected.length, `${label}: missing seeded expectation`);
       const extra = [];

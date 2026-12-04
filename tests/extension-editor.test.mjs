@@ -1,6 +1,6 @@
 import {test, after} from 'node:test';
 import {strict as assert} from 'node:assert';
-import {copyFile, mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, unlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createHost} from './support/vscode-host.mjs';
@@ -106,7 +106,7 @@ test('changing a watched artifact on disk reloads it quietly', async () => {
   await host.activate();
   const uri = await fixture('synthetic-3.1-lint.zkir');
   await execute('zkirExplorer.openFile', uri);
-  const watcher = host.watchers.findLast(entry => !entry.disposed);
+  const watcher = host.watchers.findLast(entry => !entry.disposed && entry.pattern.pattern === 'synthetic-3.1-lint.zkir');
   assert.equal(watcher.pattern.pattern, 'synthetic-3.1-lint.zkir');
   assert.equal(watcher.pattern.base.fsPath, directory);
 
@@ -123,6 +123,84 @@ test('changing a watched artifact on disk reloads it quietly', async () => {
   assert.equal(host.root().find(row => row.label === 'Lint').description, 'No findings');
   assert.deepEqual(host.problems.get(uri.toString()), []);
   assert.equal(host.infos.length, infos, 'an automatic reload shows no message');
+});
+
+test('workspace config creation, changes and deletion refresh active, accepted and unmatched entries', async () => {
+  await host.activate();
+  const root = await mkdtemp(path.join(tmpdir(), 'cirsie-editor-config-'));
+  const build = path.join(root, 'build');
+  await mkdir(build);
+  const policy = host.uri(path.join(root, '.cirsie.json'));
+  const artifact = host.uri(path.join(build, 'candidate.zkir'));
+  await copyFile('tests/fixtures/synthetic-3.1-lint.zkir', artifact.fsPath);
+  host.folders = [{uri: host.uri(root)}];
+  try {
+    await execute('zkirExplorer.openFile', artifact);
+    const watcher = host.watchers.findLast(entry => !entry.disposed && entry.pattern.pattern === '.cirsie.json');
+    assert.equal(watcher.pattern.base.fsPath, root, 'the containing workspace supplies the config');
+    const accepted = {code: 'unused_input', input: '%unused.1', reason: 'Kept for circuit compatibility'};
+    const stale = {code: 'unused_result', instruction: 99, reason: 'Legacy result'};
+    const fire = async (event, check) => {
+      assert.ok(watcher[event].length, 'the config event has a listener');
+      for (const listener of watcher[event]) listener(policy);
+      const deadline = Date.now() + 15000;
+      while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.ok(check());
+    };
+    await writeFile(policy.fsPath, JSON.stringify({ignore: [accepted, stale]}));
+    await fire('created', () => host.problems.get(artifact.toString())?.length === 4);
+    const lint = host.root().find(row => row.label === 'Lint');
+    assert.match(lint.description, /1 accepted/);
+    const entries = host.tree.getChildren(lint);
+    assert.ok(entries.some(row => row.description === `Accepted · ${accepted.reason}` && row.tooltip.includes(accepted.reason)));
+    assert.equal(host.problems.get(policy.toString()).length, 1);
+    assert.match(host.problems.get(policy.toString())[0].message, /candidate\.zkir/);
+    assert.match(host.problems.get(policy.toString())[0].message, /unused_result/);
+    assert.ok(!host.problems.get(artifact.toString()).some(d => d.code === 'unused_input'));
+
+    await writeFile(policy.fsPath, '{');
+    await fire('listeners', () => host.problems.get(policy.toString())?.some(d => d.code === 'invalid_config'));
+    assert.equal(host.problems.get(artifact.toString()).length, 5, 'invalid config restores every original finding');
+
+    await unlink(policy.fsPath);
+    await fire('deleted', () => !host.problems.has(policy.toString()));
+    assert.equal(host.problems.get(artifact.toString()).length, 5);
+    host.autoReload = false;
+    host.configChanged({affectsConfiguration: key => key === 'zkirExplorer.autoReload'});
+    assert.equal(watcher.disposed, true);
+  } finally {
+    host.folders = [];
+    host.autoReload = true;
+  }
+});
+
+test('a standalone candidate uses its adjacent config in the comparison and graph', async () => {
+  await host.activate();
+  await execute('zkirExplorer.examples');
+  const root = await mkdtemp(path.join(tmpdir(), 'cirsie-candidate-config-'));
+  const artifact = host.uri(path.join(root, 'candidate.zkir'));
+  await copyFile('tests/fixtures/synthetic-3.1-lint.zkir', artifact.fsPath);
+  const codes = ['unused_input', 'unconstrained_input', 'unconstrained_witness', 'no_effect', 'unused_result'];
+  const ignore = codes.map(code => ({code, reason: 'Intentional in the review fixture'}));
+  await writeFile(path.join(root, '.cirsie.json'), JSON.stringify({ignore}));
+  await execute('zkirExplorer.compare', artifact);
+  const exported = host.uri(path.join(root, 'report.json'));
+  await execute('zkirExplorer.exportJson', exported);
+  const report = JSON.parse(host.exported.get(exported.path));
+  assert.equal(report.comparison.lint.newFindings.length, 5, 'version 1 retains the structural results');
+  assert.deepEqual(report.comparison.lint.newActiveFindings, []);
+  assert.deepEqual(report.candidate.lint.accepted.map(finding => finding.code).sort(), codes.sort());
+  assert.equal(report.baseline.lint.accepted?.length ?? 0, 0);
+  await execute('zkirExplorer.inspect', {side: 'candidate', index: 0});
+  host.receive({type: 'ready'});
+  const data = host.lastLoad();
+  assert.equal(data.circuit.lint.acceptedCount, 5);
+  const graph = openGraph(JSON.parse(await readFile(artifact.fsPath, 'utf8')));
+  graph.window.dispatchEvent(new graph.window.MessageEvent('message', {data}));
+  assert.equal(graph.get('lint-chip').textContent, '5 accepted');
+  assert.equal(graph.get('lint-chip').getAttribute('aria-disabled'), 'true');
+  assert.match(graph.get('lint-chip-detail').textContent, /read the reasons/);
+  graph.dom.window.close();
 });
 
 test('the graph shows a lint summary, marks rows and filters to findings', () => {

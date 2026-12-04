@@ -11,3 +11,5 @@
 !src/analysis.js
 !src/lint.js
 !src/locate.js
+!src/config.js
+!src/lint-rules.js

@@ -37,6 +37,10 @@ test('extension opens, compares, exports and restores artifacts', async () => {
     Uri: {joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)), parse: uri},
     workspace: {
       getConfiguration: () => ({get: () => 4 * 1024 * 1024}),
+      getWorkspaceFolder: () => undefined,
+      onDidChangeConfiguration: disposable,
+      onDidChangeWorkspaceFolders: disposable,
+      createFileSystemWatcher: editorApis().createFileSystemWatcher,
       fs: {
         stat: async file => stat(file.fsPath),
         readFile: async file => readFile(file.fsPath),

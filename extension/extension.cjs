@@ -32,6 +32,7 @@ function runWorker(input, token) {
 }
 
 async function activate(context) {
+  const {describeSelector, parseConfigBytes, maxConfigBytes} = await import('../src/config.js');
   const changed = new vscode.EventEmitter();
   let baseline, candidateResult, graph;
   let baselineRequest = 0, comparisonRequest = 0;
@@ -42,24 +43,37 @@ async function activate(context) {
   const shortHash = analysis => analysis.artifact.sha256.slice(0, 8);
   const partialSet = analysis => new Set(analysis.diagnostics
     .map(diagnostic => diagnostic.instructionIndex).filter(Number.isInteger));
-  const lintSummary = lint => !lint ? 'Unavailable'
-    : lint.status === 'skipped' ? 'Not run · partial decode'
-      : lint.findings.length ? `${lint.counts.warning} warnings · ${lint.counts.info} notes` : 'No findings';
+  function lintNode(lint, kind, newCount = 0) {
+    if (!lint) return item('Lint', 'Unavailable');
+    const details = [];
+    if (lint.status === 'skipped') details.push('Not run · partial decode');
+    else if (lint.findings.length) details.push(`${lint.counts.warning} warnings · ${lint.counts.info} notes`);
+    if (lint.accepted?.length) details.push(`${lint.accepted.length} accepted`);
+    if (lint.unmatched?.length) details.push(`${lint.unmatched.length} unmatched`);
+    if (lint.configError) details.push('Config error');
+    if (newCount) details.push(`${newCount} new`);
+    return item('Lint', details.join(' · ') || 'No findings',
+      lint.findings.length || lint.accepted?.length || lint.unmatched?.length || lint.configError ? kind : undefined);
+  }
+
+  function unmatchedMessage(entry, artifact) {
+    return `No finding in ${artifact} matches ${describeSelector(entry)}.`;
+  }
 
   // Problems panel: parser diagnostics and lint findings, placed on the instruction or input they name.
   const problems = vscode.languages.createDiagnosticCollection('cirsie');
+  function diagnostic(span, message, severity, code) {
+    const range = span ? new vscode.Range(span.start.line, span.start.character, span.end.line, span.end.character)
+      : new vscode.Range(0, 0, 0, 1);
+    const entry = new vscode.Diagnostic(range, message, severity);
+    entry.source = 'Cirsie';
+    entry.code = code;
+    return entry;
+  }
+
   function problemsFor(analysis) {
     const {locations = {instructions: [], inputs: []}, summary} = analysis;
-    const range = span => span
-      ? new vscode.Range(span.start.line, span.start.character, span.end.line, span.end.character)
-      : new vscode.Range(0, 0, 0, 1);
     const inputSpan = name => locations.inputs[summary.inputs.findIndex(input => input?.name === name)];
-    const diagnostic = (span, message, severity, code) => {
-      const entry = new vscode.Diagnostic(range(span), message, severity);
-      entry.source = 'Cirsie';
-      entry.code = code;
-      return entry;
-    };
     return [
       ...analysis.diagnostics.map(({instructionIndex, message, code}) => diagnostic(
         locations.instructions[instructionIndex], message, vscode.DiagnosticSeverity.Warning, code)),
@@ -70,28 +84,54 @@ async function activate(context) {
   }
   function publishProblems() {
     problems.clear();
-    for (const [uri, analysis] of [[baseline?.uri, baseline], [candidateResult?.uri, candidateResult?.analysis]]) {
-      if (uri && analysis && !isExample(uri)) problems.set(uri, problemsFor(analysis));
+    const policies = new Map();
+    for (const [side, uri, analysis] of [['Baseline', baseline?.uri, baseline],
+      ['Candidate', candidateResult?.uri, candidateResult?.analysis]]) {
+      if (!uri || !analysis || isExample(uri)) continue;
+      problems.set(uri, problemsFor(analysis));
+      const name = `${side} ${analysis.artifact.name}`;
+      const notices = (analysis.lint.unmatched ?? []).map(entry =>
+        diagnostic(undefined, unmatchedMessage(entry, name), vscode.DiagnosticSeverity.Warning, 'unmatched_ignore'));
+      if (analysis.lint.configError) notices.push(diagnostic(undefined,
+        `${name} shows all findings. ${analysis.lint.configError}`, vscode.DiagnosticSeverity.Error, 'invalid_config'));
+      if (notices.length) {
+        const target = configUri(uri), key = target.toString();
+        if (!policies.has(key)) policies.set(key, {target, notices: []});
+        policies.get(key).notices.push(...notices);
+      }
     }
+    for (const {target, notices} of policies.values()) problems.set(target, notices);
   }
 
-  // Reload automatically when a watched artifact changes on disk, for example after `compact compile`.
   let watchers = [], watchedKey = '', reloadTimer;
+  function queueReload() {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => { if (baseline) void reload({automatic: true}); }, 400);
+  }
+
   function watchArtifacts() {
-    const enabled = vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false;
-    const uris = enabled ? [baseline?.uri, candidateResult?.uri]
-      .filter(uri => uri?.scheme === 'file' && !isExample(uri)) : [];
-    const key = uris.map(String).join('|');
+    const files = new Map();
+    if (vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false) {
+      for (const uri of [baseline?.uri, candidateResult?.uri]) {
+        if (!uri || isExample(uri)) continue;
+        const config = configUri(uri);
+        if (config) files.set(config.toString(), {uri: config, policy: true});
+        if (uri.scheme === 'file') files.set(uri.toString(), {uri, policy: false});
+      }
+    }
+    const key = JSON.stringify([...files.keys()]);
     if (key === watchedKey) return;
     watchedKey = key;
+    if (!files.size) clearTimeout(reloadTimer);
     for (const watcher of watchers) watcher.dispose();
-    watchers = uris.map(uri => {
+    watchers = [...files.values()].map(({uri, policy}) => {
       const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), path.posix.basename(uri.path)), true, false, true);
-      watcher.onDidChange(() => {
-        clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => { if (baseline) void reload({automatic: true}); }, 400);
-      });
+        new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), path.posix.basename(uri.path)), !policy, false, !policy);
+      watcher.onDidChange(queueReload);
+      if (policy) {
+        watcher.onDidCreate(queueReload);
+        watcher.onDidDelete(queueReload);
+      }
       return watcher;
     });
   }
@@ -105,7 +145,15 @@ async function activate(context) {
   }
 
   const exampleUri = example => vscode.Uri.joinPath(context.extensionUri, 'public', 'examples', example.file);
-  const isExample = uri => Object.values(examples).some(example => exampleUri(example).toString() === uri.toString());
+  const bundledUris = new Set([...Object.values(examples).map(example => exampleUri(example).toString()),
+    vscode.Uri.joinPath(context.extensionUri, 'public', 'examples', 'changed.zkir').toString()]);
+  const isExample = uri => bundledUris.has(uri.toString());
+  function configUri(uri) {
+    const folder = vscode.workspace.getWorkspaceFolder(uri)?.uri;
+    if (folder) return vscode.Uri.joinPath(folder, '.cirsie.json');
+    if (uri.query || uri.fragment) return undefined;
+    return vscode.Uri.joinPath(uri, '..', '.cirsie.json');
+  }
 
   function savedBaselineUri(saved) {
     const id = saved.startsWith(examplePrefix) ? saved.slice(examplePrefix.length) : '';
@@ -204,7 +252,7 @@ async function activate(context) {
             `${summary.instructions} instructions${sameName ? ` · ${shortHash(baseline)}` : ''}`),
           item('Instructions', String(instructions.length), instructions.length ? 'instructions' : undefined),
           item('Diagnostics', `${warnings.length} · ${decoder.status}`, warnings.length ? 'diagnostics' : undefined),
-          item('Lint', lintSummary(baseline.lint), baseline.lint?.findings.length ? 'lint' : undefined),
+          lintNode(baseline.lint, 'lint'),
           item('Artifact details', '', 'artifact'),
         ];
         if (candidateResult) {
@@ -248,17 +296,21 @@ async function activate(context) {
         case 'instruction':
           return instructionDetails(node.index);
         case 'lint':
-          return pages(baseline.lint.findings, 'lint', finding => {
-            const row = item(finding.message, finding.severity === 'warning' ? 'Warning' : 'Note');
-            row.tooltip = finding.code;
-            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex) : row;
+        case 'clint': {
+          const side = node.kind === 'clint' ? 'candidate' : 'baseline';
+          const analysis = side === 'candidate' ? candidateResult?.analysis : baseline;
+          if (!analysis) return [];
+          const {lint} = analysis;
+          const entries = [...lint.findings, ...(lint.accepted ?? []), ...(lint.unmatched ?? [])];
+          const rows = pages(entries, node.kind, finding => {
+            if (!finding.severity) return item(unmatchedMessage(finding, analysis.artifact.name), finding.reason);
+            const row = item(finding.message, finding.reason ? `Accepted · ${finding.reason}` : finding.severity === 'warning' ? 'Warning' : 'Note');
+            row.tooltip = finding.reason ? `${finding.code}\n${finding.reason}` : finding.code;
+            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex, side) : row;
           }, node.index);
-        case 'clint':
-          return candidateResult ? pages(candidateResult.analysis.lint.findings, 'clint', finding => {
-            const row = item(finding.message, finding.severity === 'warning' ? 'Warning' : 'Note');
-            row.tooltip = finding.code;
-            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex, 'candidate') : row;
-          }, node.index) : [];
+          if (lint.configError && node.index === undefined) rows.push(item(lint.configError, 'Config error'));
+          return rows;
+        }
         case 'candidate': {
           if (!candidateResult) return [];
           const {analysis, comparison} = candidateResult;
@@ -273,8 +325,7 @@ async function activate(context) {
             item('Changes', `${total} · ${comparison.method}`, total ? 'changes' : undefined),
             item('Diagnostics', `${analysis.warnings.length} · ${analysis.decoder.status}`,
               analysis.warnings.length ? 'cdiagnostics' : undefined),
-            item('Lint', `${lintSummary(analysis.lint)}${comparison.lint?.newFindings?.length
-              ? ` · ${comparison.lint.newFindings.length} new` : ''}`, analysis.lint?.findings.length ? 'clint' : undefined),
+            lintNode(analysis.lint, 'clint', comparison.lint?.newFindings?.length),
             item('Candidate details', '', 'cartifact'),
             clear,
           ];
@@ -303,6 +354,21 @@ async function activate(context) {
     },
   };
 
+  async function configOptions(uri) {
+    if (isExample(uri)) return {};
+    const target = configUri(uri);
+    if (!target) return {};
+    try {
+      const {size} = await vscode.workspace.fs.stat(target);
+      if (size > maxConfigBytes) throw Error(`The file exceeds ${maxConfigBytes} bytes.`);
+      const bytes = await vscode.workspace.fs.readFile(target);
+      return {config: parseConfigBytes(bytes)};
+    } catch (error) {
+      if (error.code === 'FileNotFound' || error.code === 'ENOENT') return {};
+      return {configError: `Check .cirsie.json. ${error.message || error.code}`};
+    }
+  }
+
   async function readArtifact(uri, isCandidate, token, reference) {
     const configured = vscode.workspace.getConfiguration('zkirExplorer').get('maxArtifactBytes');
     const maxBytes = Number.isInteger(configured)
@@ -315,7 +381,7 @@ async function activate(context) {
     if (token.isCancellationRequested) return;
     const bytes = await vscode.workspace.fs.readFile(uri);
     checkSize(bytes.byteLength);
-    const input = {bytes, name: path.posix.basename(uri.path), maxBytes};
+    const input = {bytes, name: path.posix.basename(uri.path), maxBytes, ...await configOptions(uri)};
     if (isCandidate) {
       input.baseline = {
         data: {instructions: reference.data.instructions},
@@ -435,7 +501,7 @@ async function activate(context) {
       sides: {baseline: describe(baseline), candidate: describe(candidateResult?.analysis)},
       circuit: {
         version: artifact.zkirVersion, status: decoder.status, warningCount: analysis.diagnostics.length,
-        lint: {status: lint.status, counts: lint.counts, findings: lint.findings.slice(0, 500)
+        lint: {status: lint.status, counts: lint.counts, acceptedCount: lint.accepted?.length ?? 0, findings: lint.findings.slice(0, 500)
           .map(({severity, code, message, instructionIndex}) => ({severity, code, message, instructionIndex}))},
         instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions,
           decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index),
@@ -799,6 +865,13 @@ async function activate(context) {
     vscode.window.createTreeView('zkirExplorerView', {treeDataProvider: tree, showCollapseAll: true}),
     changed,
     problems,
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      watchArtifacts();
+      if (baseline && vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false) queueReload();
+    }),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('zkirExplorer.autoReload')) watchArtifacts();
+    }),
     {dispose: () => { clearTimeout(reloadTimer); for (const watcher of watchers) watcher.dispose(); }},
     vscode.languages.registerHoverProvider({pattern: '**/*.zkir'}, hovers),
     vscode.languages.registerDefinitionProvider({pattern: '**/*.zkir'}, definitions),
