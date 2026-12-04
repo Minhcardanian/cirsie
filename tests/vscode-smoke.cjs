@@ -31,7 +31,7 @@ exports.run = async function () {
   // Example load renders in the webview: the webview reports its selection only after drawing it.
   await vscode.commands.executeCommand('zkirExplorer.examples');
   await until(graphTab, 'the example should open a dependency view');
-  await until(() => state().graph?.rendered?.name === 'baseline.zkir', 'the graph should render the baseline');
+  await until(() => state().graph?.rendered?.name === 'baseline.zkir', 'the graph should render the baseline', 60000);
 
   // Graph interaction from the host: select instruction #2 and wait for the webview to draw it.
   await vscode.commands.executeCommand('zkirExplorer.inspect', 2);

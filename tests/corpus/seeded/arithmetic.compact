@@ -1,0 +1,52 @@
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// A read-only timestamp query gives each export a circuit artifact.
+// The Boolean result is independent of the arithmetic under test.
+circuit reading(value: Field): [Boolean, Field] {
+  return [kernel.blockTimeLessThan(1000), value];
+}
+
+witness sample(): Field;
+witness coordinates(): [Field, Field];
+
+// The two-argument sum has accidentally omitted the second term.
+export circuit sumTerms(first: Field, second: Field): [Boolean, Field] {
+  return reading(disclose(first));
+}
+
+// A two-dimensional dot product must include both coordinates.
+export circuit lengthSquared(point: [Field, Field]): [Boolean, Field] {
+  return reading(disclose(point[0] * point[0]));
+}
+
+// A calibration is computed and then dropped from the result.
+export circuit calibrated(value: Field, scale: Field): [Boolean, Field] {
+  const product = value * scale;
+  return reading(disclose(value));
+}
+
+// The annotation on the candidate result has no reader.
+export circuit incremented(raw: Field, increment: Field): [Boolean, Field] {
+  disclose(raw + increment);
+  return reading(disclose(raw));
+}
+
+// The result should double the sampled observation.
+export circuit doubledSample(): [Boolean, Field] {
+  const observation = sample();
+  return reading(2 as Field);
+}
+
+// Both witness coordinates are needed for the product.
+export circuit coordinateProduct(): [Boolean, Field] {
+  const [left, right] = coordinates();
+  return reading(disclose(left));
+}
+
+// The two readings should agree before the first is returned publicly.
+// Omitting that arithmetic assertion leaves the reference input unused.
+export circuit matchingReadings(observed: Field, reference: Field): [Boolean, Field] {
+  return reading(disclose(observed));
+}

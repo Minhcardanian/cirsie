@@ -15,7 +15,11 @@ const userData = path.join(work, 'user-data'), extensions = path.join(work, 'ext
 const workspace = path.join(work, 'workspace');
 // An empty development extension hosts the test runner, so the installed VSIX is what gets exercised.
 const runnerHost = path.join(work, 'cirsie-smoke-host');
-await Promise.all([mkdir(workspace), mkdir(runnerHost)]);
+const settingsDir = path.join(userData, 'User');
+await Promise.all([mkdir(workspace), mkdir(runnerHost), mkdir(settingsDir, {recursive: true})]);
+await writeFile(path.join(settingsDir, 'settings.json'), JSON.stringify({
+  'workbench.startupEditor': 'none', 'chat.disableAIFeatures': true, 'telemetry.telemetryLevel': 'off',
+}));
 await writeFile(path.join(runnerHost, 'package.json'), JSON.stringify({
   name: 'cirsie-smoke-host', publisher: 'test', version: '0.0.0', engines: {vscode: '^1.85.0'},
 }));

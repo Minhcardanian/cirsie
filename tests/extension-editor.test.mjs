@@ -116,7 +116,10 @@ test('changing a watched artifact on disk reloads it quietly', async () => {
   await writeFile(uri.fsPath, JSON.stringify(fixed));
   const infos = host.infos.length;
   for (const listener of watcher.listeners) listener();
-  await new Promise(resolve => setTimeout(resolve, 600));
+  const deadline = Date.now() + 15000;
+  while (host.problems.get(uri.toString())?.length !== 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
   assert.equal(host.root().find(row => row.label === 'Lint').description, 'No findings');
   assert.deepEqual(host.problems.get(uri.toString()), []);
   assert.equal(host.infos.length, infos, 'an automatic reload shows no message');
