@@ -100,6 +100,13 @@ const checks = [
         detail: 'five reasoned suppressions, passing diff gate'};
     } finally { await rm(cwd, {recursive: true, force: true}); }
   }],
+  ['Compact source links', async () => {
+    const {indexCompactSource} = await import('../src/compact-source.js');
+    const source = await readFile(path.join(root, 'tests/corpus/seeded/arithmetic.compact'), 'utf8');
+    const match = indexCompactSource(source, 'sumTerms')?.(['%second.1']);
+    const word = match && source.split(/\r?\n/)[match.line].slice(match.character, match.endCharacter);
+    return {code: word === 'second' && match.rank === 4 ? 0 : 1, detail: 'scoped match for the compiled parameter'};
+  }],
   ['MCP handshake', async () => {
     const messages = [
       {jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}},
@@ -129,7 +136,7 @@ if (args.has('--full')) {
   }], ['web build', () => run(npx, ['vite', 'build'])],
     ['VS Code smoke', async () => {
       const result = await run(process.execPath, ['scripts/test-vscode.mjs']);
-      return {...result, detail: result.output.match(/Cirsie packaged smoke passed on VS Code [\d.]+/)?.[0] ?? 'see output',
+      return {...result, detail: [result.output.match(/Cirsie packaged smoke passed on VS Code [\d.]+/)?.[0], result.output.match(/Compile-to-source walkthrough passed in [\d.]+s/)?.[0]].filter(Boolean).join(' ') || 'see output',
         output: result.code ? result.output.split('\n').filter(line => !line.includes('[AgentHost] No signed-in session')).slice(-45).join('\n') : ''};
     }]);
 }

@@ -37,6 +37,16 @@ npm run package -- --out ./cirsie.vsix
 
 In VS Code, open the Command Palette and run **Extensions: Install from VSIX…**. Select `cirsie.vsix`. For a Remote WSL workspace, install from the window connected to WSL and confirm the extension appears under the WSL group in Extensions. [VS Code WSL extension guide](https://code.visualstudio.com/docs/remote/wsl#managing-extensions)
 
+### Open a finding in Compact source
+
+Start in the clone with the extension installed and Compact 0.36.1 available (`compact update 0.36.1 --no-set-default`). Open this folder in VS Code so Cirsie can find the contract beside its build.
+
+1. In the project terminal, run `compact compile +0.36.1 --skip-zk tests/corpus/seeded/arithmetic.compact ./build`.
+2. Run **ZKIR Explorer: Open Baseline** and choose `build/zkir/sumTerms.zkir`. Open **ZKIR Explorer** in the Activity Bar and expand **Lint**. The circuit declares `%second.1` but never reads it.
+3. Select that finding. **Approximate Compact source** opens `second` on line 15 of `arithmetic.compact`. The return expression uses only `first`. The Problems panel keeps the exact ZKIR range and provides a related link to the Compact selection.
+
+The compiler emits a JavaScript source map. Its ZKIR output omits row-to-source ranges. Cirsie matches an exported circuit name, then a parameter, local binding or unique witness call. Its weakest match opens the circuit declaration and says so. Choose the source when two files tie. With no match, the finding opens in ZKIR. Source search covers up to 40 Compact files in the artifact's workspace folder and reads up to 256 KiB per file. Standalone artifacts retain their exact ZKIR locations. [Compiler ZKIR printer](https://github.com/LFDT-Minokawa/compact/blob/7fa3a117c5e7efe9d2c51da04263e5f0b3509144/compiler/zkir-v3-passes/print-zkir-v3.ss#L29-L78)
+
 ### Try the bundled circuits
 
 1. Run **ZKIR Explorer: Load Example Baseline**. Select **#0 add** and follow its consumer **#2 impact** in the dependency graph.
@@ -164,7 +174,7 @@ jobs:
           dir=$(mktemp -d .cirsie-baseline-XXXXXXXX)
           git show "$BASE_SHA:artifacts/update.zkir" > "$dir/update.zkir"
           echo "path=$dir/update.zkir" >> "$GITHUB_OUTPUT"
-      - uses: Minhcardanian/cirsie@48a18db38722768bbab31105631c516a5960d7b3
+      - uses: Minhcardanian/cirsie@e4d6c56329445cb11dbae09b78f976d00305bce8
         with:
           baseline: ${{ steps.baseline.outputs.path }}
           candidate: artifacts/update.zkir
@@ -172,7 +182,7 @@ jobs:
           upload-code-scanning: 'false'
 ```
 
-This pin provides the SARIF gate. For project acceptances, pin a reviewed commit containing the **Accept a reviewed finding** section below. The default gate fails on a new lint finding or instruction growth above 5%. Each comparison adds Markdown to the job summary and uploads both Markdown and SARIF as a workflow artifact, including when a rule matches. Give each comparison a unique `report-name`. For code scanning on a trusted branch, grant the job `security-events: write` and enable `upload-code-scanning`. PR annotations require the reported lines to be in the checked-in diff. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
+This pin includes project acceptances. Pin subsequent updates to a revision your team has reviewed. The default gate fails on a new lint finding or instruction growth above 5%. Each comparison adds Markdown to the job summary and uploads both Markdown and SARIF as a workflow artifact, including when a rule matches. Give each comparison a unique `report-name`. For code scanning on a trusted branch, grant the job `security-events: write` and enable `upload-code-scanning`. PR annotations require the reported lines to be in the checked-in diff. [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support)
 
 Use `cirsie lint candidate.zkir --sarif` or `cirsie diff baseline.zkir candidate.zkir --sarif` locally. SARIF 2.1.0 uses each lint code as its rule ID. Locations use artifact paths relative to the working directory. ZKIR 2.0 inputs are recorded as a count, so input findings identify the file. A diff includes every candidate finding and marks it new or unchanged when both sides decode completely. Partial decodes add a tool notification. Gate failures also go to stderr and preserve the CLI exit status. [SARIF schema](https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json)
 

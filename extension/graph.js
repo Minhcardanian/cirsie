@@ -522,15 +522,22 @@
     const option = $('lint-option');
     option.hidden = option.disabled = !lint.findings.some(finding => Number.isInteger(finding.instructionIndex));
     list.replaceChildren();
-    for (const finding of lint.findings) {
+    for (const [findingIndex, finding] of lint.findings.entries()) {
       const entry = add(list, 'li', '', 'lint-entry');
       entry.dataset.severity = finding.severity;
       add(entry, 'strong', finding.severity === 'warning' ? 'Warning' : 'Note');
+      const actions = add(entry, 'div', '');
+      add(actions, 'div', finding.message, 'finding-message');
+      const source = add(actions, 'button', finding.sourceLabel || 'Show finding in ZKIR', 'lint-jump');
+      source.type = 'button';
+      source.setAttribute('aria-label', source.textContent + ' · ' + finding.message);
+      source.onclick = () => vscode.postMessage({type: 'openFinding', side, findingIndex, revision: lint.revision});
       if (Number.isInteger(finding.instructionIndex)) {
-        const button = add(entry, 'button', finding.message, 'lint-jump');
+        actions.append(' · ');
+        const button = add(actions, 'button', `Show instruction #${finding.instructionIndex}`, 'lint-jump');
         button.type = 'button';
         button.onclick = () => { closeLint(); select(finding.instructionIndex, true); };
-      } else add(entry, 'span', finding.message);
+      }
     }
     if (!lint.findings.length) closeLint();
   }

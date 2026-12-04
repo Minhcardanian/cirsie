@@ -40,6 +40,8 @@ test('extension opens, compares, exports and restores artifacts', async () => {
       getWorkspaceFolder: () => undefined,
       onDidChangeConfiguration: disposable,
       onDidChangeWorkspaceFolders: disposable,
+      onDidChangeTextDocument: disposable,
+      onDidCloseTextDocument: disposable,
       createFileSystemWatcher: editorApis().createFileSystemWatcher,
       fs: {
         stat: async file => stat(file.fsPath),
