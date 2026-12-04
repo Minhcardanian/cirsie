@@ -7,12 +7,13 @@ export function editorApis(record = {}) {
   } }
   class Diagnostic { constructor(range, message, severity) { Object.assign(this, {range, message, severity}); } }
   class Location { constructor(uri, range) { Object.assign(this, {uri, range}); } }
+  class DiagnosticRelatedInformation { constructor(location, message) { Object.assign(this, {location, message}); } }
   class Hover { constructor(contents, range) { Object.assign(this, {contents, range}); } }
   class MarkdownString { constructor(value, supportThemeIcons) { Object.assign(this, {value, supportThemeIcons}); } }
   class RelativePattern { constructor(base, pattern) { Object.assign(this, {base, pattern}); } }
   const disposable = () => ({dispose() {}});
   return {
-    Range, Diagnostic, Location, Hover, MarkdownString, RelativePattern,
+    Range, Diagnostic, DiagnosticRelatedInformation, Location, FileType: {SymbolicLink: 64}, Hover, MarkdownString, RelativePattern,
     DiagnosticSeverity: {Error: 0, Warning: 1, Information: 2, Hint: 3},
     ProgressLocation: {Notification: 15, Window: 10},
     languages: {

@@ -60,6 +60,152 @@ async function activate(context) {
     return `No finding in ${artifact} matches ${describeSelector(entry)}.`;
   }
 
+  // Compact source files are searched once per loaded artifact. A lookup only returns
+  // a location inside the matching exported circuit; file contents stay in the host.
+  const sourceCatalogs = new WeakMap();
+  let sourceRevision = 0;
+  const sourceFileLimit = 40, sourceByteLimit = 256 * 1024;
+  const {indexCompactSource} = await import('../src/compact-source.js');
+  const hasLintEntries = analysis => Boolean(analysis?.lint?.findings.length || analysis?.lint?.accepted?.length);
+  function bufferLookup(circuit, document) {
+    const text = document.getText();
+    return Buffer.byteLength(text, 'utf8') <= sourceByteLimit ? indexCompactSource(text, circuit) : null;
+  }
+  function refreshSourceBuffer(catalog, document) {
+    const file = catalog?.files.find(entry => entry.uri.toString() === document.uri.toString());
+    if (!file || (file.buffer === document && file.version === document.version)) return false;
+    file.lookup = bufferLookup(catalog.circuit, document);
+    file.buffer = document;
+    file.version = document.version;
+    catalog.matches = new WeakMap();
+    return true;
+  }
+  function onSourceEdit({document}) {
+    if (!document.uri.path.endsWith('.compact')) return;
+    let dirty = false;
+    for (const analysis of [baseline, candidateResult?.analysis]) {
+      if (refreshSourceBuffer(sourceCatalogs.get(analysis), document)) dirty = true;
+    }
+    if (dirty) {
+      publishProblems();
+      changed.fire();
+    }
+  }
+  async function discoverSources(uri, analysis, token) {
+    const catalog = {revision: ++sourceRevision, files: [], matches: new WeakMap(),
+      circuit: path.posix.parse(uri.path).name};
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (!folder || isExample(uri) || !hasLintEntries(analysis)) return catalog;
+    try {
+      const pattern = new vscode.RelativePattern(folder, '**/*.compact');
+      const exclusions = ['**/node_modules/**', '**/.git/**', '**/.vscode-test/**'];
+      for (const nested of vscode.workspace.workspaceFolders ?? []) {
+        if (nested.uri.scheme !== folder.uri.scheme || nested.uri.authority !== folder.uri.authority) continue;
+        const relative = path.posix.relative(folder.uri.path, nested.uri.path);
+        if (!relative || relative.startsWith('../') || relative === '..') continue;
+        const escaped = relative.replace(/[?*{},[\]]/g, char => `[${char}]`);
+        exclusions.push(escaped + '/**');
+      }
+      const exclude = new vscode.RelativePattern(folder, '{' + exclusions.join(',') + '}');
+      const files = await vscode.workspace.findFiles(pattern, exclude, sourceFileLimit + 1, token);
+      if (files.length > sourceFileLimit) {
+        catalog.notice = `The workspace search exceeds ${sourceFileLimit} Compact files.`;
+        return catalog;
+      }
+      for (const file of files.sort((a, b) => a.toString().localeCompare(b.toString()))) {
+        if (token?.isCancellationRequested) break;
+        if (vscode.workspace.getWorkspaceFolder(file)?.uri.toString() !== folder.uri.toString()) continue;
+        try {
+          const {size, type} = await vscode.workspace.fs.stat(file);
+          if (size > sourceByteLimit || (type & vscode.FileType.SymbolicLink)) continue;
+          const open = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === file.toString());
+          const bytes = open ? undefined : await vscode.workspace.fs.readFile(file);
+          if (bytes && bytes.byteLength > sourceByteLimit) continue;
+          const lookup = open ? bufferLookup(catalog.circuit, open)
+            : indexCompactSource(new TextDecoder('utf-8', {fatal: true}).decode(bytes), catalog.circuit);
+          catalog.files.push({uri: file, lookup, buffer: open, version: open?.version});
+        } catch { /* A removed or unreadable source file cannot supply a location. */ }
+      }
+    } catch { /* Source discovery is optional for standalone or read-only artifact providers. */ }
+    return catalog;
+  }
+
+  function findingSubject(analysis, finding) {
+    const row = analysis.instructions[finding.instructionIndex];
+    const identifiers = finding.input !== undefined ? [finding.input]
+      : (row?.definitions ?? []).filter(id => typeof id === 'string' && !/^%t(?:\.\d+)?$/.test(id));
+    return [identifiers, {witness: row?.opcode === 'private_input'}];
+  }
+  function sourceMatches(analysis, finding) {
+    const catalog = sourceCatalogs.get(analysis);
+    if (!catalog?.files.length) return [];
+    if (!catalog.matches.has(finding)) {
+      const subject = findingSubject(analysis, finding);
+      const choices = catalog.files.map(({uri, lookup}) => ({uri, match: lookup?.(...subject)}))
+        .filter(choice => choice.match).sort((a, b) => b.match.rank - a.match.rank);
+      catalog.matches.set(finding, choices.filter(choice => choice.match.rank === choices[0]?.match.rank));
+    }
+    return catalog.matches.get(finding);
+  }
+  const approximateRange = match => new vscode.Range(match.line, match.character, match.line, match.endCharacter);
+  function exactSpan(analysis, finding) {
+    if (Number.isInteger(finding.instructionIndex)) return analysis.locations?.instructions[finding.instructionIndex];
+    const catalog = sourceCatalogs.get(analysis);
+    if (!catalog.inputSpans) {
+      catalog.inputSpans = new Map();
+      for (const [index, input] of analysis.summary.inputs.entries()) {
+        if (input && !catalog.inputSpans.has(input.name)) catalog.inputSpans.set(input.name, analysis.locations?.inputs[index]);
+      }
+    }
+    return catalog.inputSpans.get(finding.input);
+  }
+  function sourceLabel(matches) {
+    if (!matches.length) return '';
+    const label = matches.length > 1 ? 'Choose approximate Compact source' : 'Approximate Compact source';
+    return matches[0].match.rank === 1 ? label + ' · circuit declaration only' : label;
+  }
+  async function openFinding(target) {
+    if (!target || !['baseline','candidate'].includes(target.side) || !Number.isSafeInteger(target.findingIndex)) return;
+    const analysis = analysisFor(target.side), catalog = sourceCatalogs.get(analysis);
+    if (!catalog || (target.revision !== undefined && target.revision !== catalog.revision)) return;
+    const list = target.accepted ? analysis.lint.accepted : analysis.lint.findings;
+    const finding = list?.[target.findingIndex];
+    if (!finding) return;
+    const current = () => analysisFor(target.side) === analysis;
+    for (const doc of vscode.workspace.textDocuments ?? []) refreshSourceBuffer(catalog, doc);
+    const choices = sourceMatches(analysis, finding);
+    let selected = choices[0];
+    if (choices.length > 1) {
+      selected = await vscode.window.showQuickPick(choices.map(choice => ({...choice,
+        label: vscode.workspace.asRelativePath(choice.uri), description: choice.match.detail})),
+      {placeHolder: 'Choose the Compact source for this artifact. Each match is approximate.'});
+      if (!selected || !current()) return;
+    }
+    if (selected) {
+      try {
+          const stat = await vscode.workspace.fs.stat(selected.uri);
+        if (stat.size <= sourceByteLimit && !(stat.type & vscode.FileType.SymbolicLink)) {
+          const document = await vscode.workspace.openTextDocument(selected.uri);
+          const match = bufferLookup(catalog.circuit, document)?.(...findingSubject(analysis, finding));
+          if (!current()) return;
+          if (match) {
+            await vscode.window.showTextDocument(document, {preview: true, selection: approximateRange(match)});
+            if (current()) vscode.window.setStatusBarMessage(`Approximate Compact source · ${match.detail}`, 7000);
+            return;
+          }
+        }
+      } catch { /* The source may have been renamed or edited since the artifact loaded. */ }
+    }
+    if (!current()) return;
+    const uri = target.side === 'baseline' ? baseline.uri : candidateResult.uri;
+    const span = exactSpan(analysis, finding);
+    const selection = span && new vscode.Range(span.start.line, span.start.character, span.end.line, span.end.character);
+    try {
+      await vscode.window.showTextDocument(uri, {preview: true, selection});
+      vscode.window.setStatusBarMessage((catalog.notice ?? 'Compact source unavailable.') + ' Showing the finding in ZKIR.', 7000);
+    } catch { vscode.window.setStatusBarMessage('The ZKIR artifact is no longer available.', 7000); }
+  }
+
   // Problems panel: parser diagnostics and lint findings, placed on the instruction or input they name.
   const problems = vscode.languages.createDiagnosticCollection('cirsie');
   function diagnostic(span, message, severity, code) {
@@ -72,14 +218,18 @@ async function activate(context) {
   }
 
   function problemsFor(analysis) {
-    const {locations = {instructions: [], inputs: []}, summary} = analysis;
-    const inputSpan = name => locations.inputs[summary.inputs.findIndex(input => input?.name === name)];
+    const {locations = {instructions: []}} = analysis;
     return [
       ...analysis.diagnostics.map(({instructionIndex, message, code}) => diagnostic(
         locations.instructions[instructionIndex], message, vscode.DiagnosticSeverity.Warning, code)),
-      ...(analysis.lint?.findings ?? []).map(({instructionIndex, input, message, severity, code}) => diagnostic(
-        Number.isInteger(instructionIndex) ? locations.instructions[instructionIndex] : inputSpan(input), message,
-        severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information, code)),
+      ...(analysis.lint?.findings ?? []).map(finding => {
+        const entry = diagnostic(exactSpan(analysis, finding), finding.message,
+          finding.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information, finding.code);
+        const choices = sourceMatches(analysis, finding);
+        if (choices.length) entry.relatedInformation = choices.map(({uri, match}) => new vscode.DiagnosticRelatedInformation(
+          new vscode.Location(uri, approximateRange(match)), `Approximate Compact source · ${match.detail}`));
+        return entry;
+      }),
     ];
   }
   function publishProblems() {
@@ -112,11 +262,17 @@ async function activate(context) {
   function watchArtifacts() {
     const files = new Map();
     if (vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false) {
-      for (const uri of [baseline?.uri, candidateResult?.uri]) {
+      for (const [uri, analysis] of [[baseline?.uri, baseline], [candidateResult?.uri, candidateResult?.analysis]]) {
         if (!uri || isExample(uri)) continue;
-        const config = configUri(uri);
-        if (config) files.set(config.toString(), {uri: config, policy: true});
-        if (uri.scheme === 'file') files.set(uri.toString(), {uri, policy: false});
+        for (const [file, allEvents] of [[configUri(uri), true], [uri, false]]) {
+          if (!file || (!allEvents && file.scheme !== 'file')) continue;
+          files.set(file.toString(), {pattern: new vscode.RelativePattern(vscode.Uri.joinPath(file, '..'),
+            path.posix.basename(file.path)), allEvents});
+        }
+        const folder = vscode.workspace.getWorkspaceFolder(uri);
+        if (folder && hasLintEntries(analysis)) {
+          files.set('sources:' + folder.uri.toString(), {pattern: new vscode.RelativePattern(folder, '**/*.compact'), allEvents: true});
+        }
       }
     }
     const key = JSON.stringify([...files.keys()]);
@@ -124,11 +280,10 @@ async function activate(context) {
     watchedKey = key;
     if (!files.size) clearTimeout(reloadTimer);
     for (const watcher of watchers) watcher.dispose();
-    watchers = [...files.values()].map(({uri, policy}) => {
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(vscode.Uri.joinPath(uri, '..'), path.posix.basename(uri.path)), !policy, false, !policy);
+    watchers = [...files.values()].map(({pattern, allEvents}) => {
+      const watcher = vscode.workspace.createFileSystemWatcher(pattern, !allEvents, false, !allEvents);
       watcher.onDidChange(queueReload);
-      if (policy) {
+      if (allEvents) {
         watcher.onDidCreate(queueReload);
         watcher.onDidDelete(queueReload);
       }
@@ -302,11 +457,17 @@ async function activate(context) {
           if (!analysis) return [];
           const {lint} = analysis;
           const entries = [...lint.findings, ...(lint.accepted ?? []), ...(lint.unmatched ?? [])];
-          const rows = pages(entries, node.kind, finding => {
+          const rows = pages(entries, node.kind, (finding, index) => {
             if (!finding.severity) return item(unmatchedMessage(finding, analysis.artifact.name), finding.reason);
             const row = item(finding.message, finding.reason ? `Accepted · ${finding.reason}` : finding.severity === 'warning' ? 'Warning' : 'Note');
             row.tooltip = finding.reason ? `${finding.code}\n${finding.reason}` : finding.code;
-            return Number.isInteger(finding.instructionIndex) ? inspectLink(row, finding.instructionIndex, side) : row;
+            const label = sourceLabel(sourceMatches(analysis, finding));
+            if (label) row.description += ' · ' + label;
+            const accepted = index >= lint.findings.length;
+            row.command = {command: 'zkirExplorer.openFinding', title: label || 'Show finding in ZKIR',
+              arguments: [{side, accepted, findingIndex: accepted ? index - lint.findings.length : index,
+                revision: sourceCatalogs.get(analysis)?.revision}]};
+            return row;
           }, node.index);
           if (lint.configError && node.index === undefined) rows.push(item(lint.configError, 'Config error'));
           return rows;
@@ -416,12 +577,16 @@ async function activate(context) {
         title: reload ? 'Reloading ZKIR artifact' : 'Analyzing ZKIR artifact', cancellable: !reload,
       }, async (_, token) => {
         const analysis = await readArtifact(uri, isCandidate, token, reference);
-        return token.isCancellationRequested ? undefined : analysis;
+        if (!analysis || token.isCancellationRequested || !current()) return;
+        const sources = await discoverSources(uri, analysis.analysis, token);
+        return token.isCancellationRequested ? undefined : {...analysis, sources};
       });
       if (!result || !current()) return false;
       if (isCandidate) {
+        sourceCatalogs.set(result.analysis, result.sources);
         const generation = ++session.generation;
-        candidateResult = {...result, uri, generation, partialInstructions: partialSet(result.analysis)};
+        const {sources: _, ...compared} = result;
+        candidateResult = {...compared, uri, generation, partialInstructions: partialSet(result.analysis)};
         reports.set(reportUri(generation).toString(), result.markdown);
         for (const key of [...reports.keys()].slice(0, Math.max(0, reports.size - 5))) reports.delete(key);
         session.notice = '';
@@ -439,6 +604,7 @@ async function activate(context) {
         }
       }
       baseline = {...analysis, uri, connections: {incoming, outgoing}, partialInstructions: partialSet(analysis)};
+      sourceCatalogs.set(baseline, result.sources);
       const hadCandidate = Boolean(candidateResult);
       candidateResult = undefined;
       session.notice = hadCandidate
@@ -501,8 +667,9 @@ async function activate(context) {
       sides: {baseline: describe(baseline), candidate: describe(candidateResult?.analysis)},
       circuit: {
         version: artifact.zkirVersion, status: decoder.status, warningCount: analysis.diagnostics.length,
-        lint: {status: lint.status, counts: lint.counts, acceptedCount: lint.accepted?.length ?? 0, findings: lint.findings.slice(0, 500)
-          .map(({severity, code, message, instructionIndex}) => ({severity, code, message, instructionIndex}))},
+        lint: {status: lint.status, counts: lint.counts, revision: sourceCatalogs.get(analysis)?.revision, acceptedCount: lint.accepted?.length ?? 0, findings: lint.findings.slice(0, 500)
+          .map(finding => ({severity: finding.severity, code: finding.code, message: finding.message, instructionIndex: finding.instructionIndex,
+            sourceLabel: sourceLabel(sourceMatches(analysis, finding))}))},
         instructions: instructions.map(row => ({raw: row.raw, operands: row.operands, definitions: row.definitions,
           decoded: row.decoded, partial: partial.has(row.index) || !row.decoded, ...changes.get(row.index),
           ...(findings.has(row.index) ? {findings: findings.get(row.index)} : {})})),
@@ -540,6 +707,9 @@ async function activate(context) {
                  Number.isInteger(message.index) && message.index >= 0 &&
                  message.index < (analysisFor(message.side)?.instructions.length ?? 0)) {
         openGraph({side: message.side, index: message.index});
+      } else if (message?.type === 'openFinding' && message.side === view.side &&
+                 message.revision === sourceCatalogs.get(analysisFor(view.side))?.revision) {
+        await openFinding({side: view.side, revision: message.revision, findingIndex: message.findingIndex});
       } else if (message?.type === 'copyRaw' && Number.isInteger(message.index) && message.index === view.selected[view.side]) {
         const instruction = analysisFor(view.side)?.instructions[message.index];
         if (!instruction) return;
@@ -865,6 +1035,11 @@ async function activate(context) {
     vscode.window.createTreeView('zkirExplorerView', {treeDataProvider: tree, showCollapseAll: true}),
     changed,
     problems,
+    vscode.workspace.onDidChangeTextDocument(onSourceEdit),
+    vscode.workspace.onDidCloseTextDocument(document => {
+      if (document.uri.path.endsWith('.compact') && [baseline, candidateResult?.analysis].some(analysis =>
+        sourceCatalogs.get(analysis)?.files.some(file => file.buffer === document))) queueReload();
+    }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       watchArtifacts();
       if (baseline && vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false) queueReload();
@@ -883,6 +1058,7 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand('zkirExplorer.open', () => load()),
     vscode.commands.registerCommand('zkirExplorer.openFile', uri => load(uri)),
+    vscode.commands.registerCommand('zkirExplorer.openFinding', openFinding),
     vscode.commands.registerCommand('zkirExplorer.inspect', argument => openGraph(argument)),
     vscode.commands.registerCommand('zkirExplorer.graph', () => openGraph()),
     vscode.commands.registerCommand('zkirExplorer.reload', () => reload()),

@@ -134,5 +134,58 @@ exports.run = async function () {
   circuit.instructions.push({op: 'constrain_bits', val: '%b.1', bits: 8});
   await vscode.workspace.fs.writeFile(linted, encode(circuit));
   await until(() => vscode.languages.getDiagnostics(linted).length === 0, 'an edit on disk should reload and clear the finding');
+  // Open the same approximate source range advertised to the native Problems panel.
+  const compact = vscode.Uri.joinPath(folder, 'readings.compact');
+  const compactText = 'export circuit checkReading(observed: Field, reference: Field): Field { return observed; }';
+  const reading = vscode.Uri.joinPath(build, 'checkReading.zkir');
+  await vscode.workspace.fs.writeFile(compact, Buffer.from(compactText, 'utf8'));
+  await vscode.workspace.fs.writeFile(reading, encode({version: {major: 3, minor: 1}, do_communications_commitment: false,
+    inputs: [{name: '%observed.0', type: 'Scalar<BLS12-381>'}, {name: '%reference.1', type: 'Scalar<BLS12-381>'}],
+    outputs: ['Scalar<BLS12-381>'], instructions: [{op: 'output', vals: ['%observed.0']}]}));
+  await vscode.commands.executeCommand('zkirExplorer.openFile', reading);
+  const related = await until(() => vscode.languages.getDiagnostics(reading).find(d => d.code === 'unused_input')?.relatedInformation?.[0],
+    'a ZKIR finding should offer a related Compact location');
+  assert.match(related.message, /Approximate Compact source.*Matched parameter reference/);
+  assert.equal(related.location.uri.toString(), compact.toString());
+  await vscode.commands.executeCommand('zkirExplorer.openFinding', {side: 'baseline', findingIndex: 0});
+  const linked = await until(() => {
+    const current = vscode.window.activeTextEditor;
+    return current?.document.uri.toString() === compact.toString() && current.document.getText(current.selection) === 'reference' && current;
+  }, 'clicking the finding should open the reference parameter');
+  assert.ok(linked.selection.isEqual(related.location.range));
+  await compiledWalkthrough(folder);
   console.log(`Cirsie packaged smoke passed on VS Code ${vscode.version}.`);
 };
+
+async function compiledWalkthrough(folder) {
+  // Time the README example from invoking the compiler through opening the named source parameter.
+  const {execFile} = require('node:child_process');
+  const run = require('node:util').promisify(execFile);
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const sourceName = 'arithmetic.compact';
+  await fs.copyFile(path.join(__dirname, 'corpus', 'seeded', sourceName), path.join(folder.fsPath, sourceName));
+  const started = Date.now();
+  try {
+    await run('compact', ['compile', '+0.36.1', '--skip-zk', sourceName, './build'], {cwd: folder.fsPath, timeout: 180000});
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    console.log('Walkthrough skipped because Compact is unavailable.');
+    return;
+  }
+  const artifact = vscode.Uri.joinPath(folder, 'build', 'zkir', 'sumTerms.zkir');
+  await vscode.commands.executeCommand('zkirExplorer.openFile', artifact);
+  const finding = await until(() => vscode.languages.getDiagnostics(artifact).find(d => d.code === 'unused_input'),
+    'the compiled example should flag the second parameter');
+  assert.match(finding.message, /%second\.1.*never read/);
+  assert.match(finding.relatedInformation[0].message, /Approximate Compact source.*parameter second/);
+  await vscode.commands.executeCommand('zkirExplorer.openFinding', {side: 'baseline', findingIndex: 0});
+  await until(() => {
+    const editor = vscode.window.activeTextEditor;
+    return editor?.document.uri.fsPath === path.join(folder.fsPath, sourceName) && editor.selection.start.line === 14 &&
+      editor.document.getText(editor.selection) === 'second';
+  }, 'the compiled finding should open second on line 15');
+  const elapsed = (Date.now() - started) / 1000;
+  assert.ok(elapsed < 300, `The installed extension walkthrough took ${elapsed}s`);
+  console.log(`Compile-to-source walkthrough passed in ${elapsed.toFixed(1)}s.`);
+}

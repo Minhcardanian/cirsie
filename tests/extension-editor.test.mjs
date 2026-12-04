@@ -62,6 +62,9 @@ test('lint findings appear in the Problems panel on the instruction or input the
   assert.equal(rows.length, 5);
   const witness = rows.find(row => row.tooltip === 'unconstrained_witness');
   await execute(witness.command.command, ...witness.command.arguments);
+  assert.equal(host.shown.uri.toString(), uri.toString());
+  assert.equal(host.shown.options.selection.start.line, 10);
+  await execute('zkirExplorer.graph');
   host.receive({type: 'ready'});
   const shown = host.lastLoad();
   assert.equal(shown.selected, 0);
@@ -203,6 +206,110 @@ test('a standalone candidate uses its adjacent config in the comparison and grap
   graph.dom.window.close();
 });
 
+test('sidebar and graph open the current approximate Compact selection, and Problems retains the artifact span', async () => {
+  await host.activate();
+  const root = await mkdtemp(path.join(tmpdir(), 'cirsie-source-nav-'));
+  const source = host.uri(path.join(root, 'arithmetic.compact'));
+  const artifact = host.uri(path.join(root, 'sumTerms.zkir'));
+  const body = 'export circuit sumTerms(used: Field, unused: Field, loose: Field): Field { return used; }';
+  await writeFile(source.fsPath, body);
+  await copyFile('tests/fixtures/synthetic-3.1-lint.zkir', artifact.fsPath);
+  host.folders = [{uri: host.uri(root)}];
+  host.sourceFiles = [source];
+  try {
+    await execute('zkirExplorer.openFile', artifact);
+    const problems = host.problems.get(artifact.toString());
+    const input = problems.find(entry => entry.code === 'unused_input');
+    assert.equal(input.range.start.line, 5);
+    assert.equal(input.relatedInformation[0].location.uri.toString(), source.toString());
+    assert.match(input.relatedInformation[0].message, /Approximate Compact source.*Matched parameter unused/);
+    const lint = host.root().find(row => row.label === 'Lint');
+    const treeFinding = host.tree.getChildren(lint).find(item => item.label.includes('%unused.1'));
+    assert.match(treeFinding.description, /Approximate Compact source/);
+    host.openDocuments.push({uri: source, getText: () => '// unsaved line before the parameter\n' + body});
+    await execute(treeFinding.command.command, ...treeFinding.command.arguments);
+    assert.equal(host.shown.uri.toString(), source.toString());
+    assert.equal(host.shown.options.selection.start.line, 1);
+    assert.equal(host.shown.options.selection.start.character, body.indexOf('unused'));
+    await execute('zkirExplorer.graph');
+    await host.receive({type: 'ready'});
+    const shown = host.lastLoad();
+    const dom = openGraph(JSON.parse(await readFile(artifact.fsPath, 'utf8')));
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', {data: shown}));
+    dom.get('lint-chip').click();
+    const jump = dom.get('lint-list').querySelector('button');
+    assert.match(jump.getAttribute('aria-label'), /approximate Compact source/i);
+    jump.click();
+    const action = dom.messages.at(-1);
+    assert.equal(action.type, 'openFinding');
+    assert.equal(action.uri, undefined);
+    await host.receive(action);
+    assert.equal(host.shown.options.selection.start.line, 1);
+    dom.dom.window.close();
+    assert.equal(host.sourceSearches.length, 1, 'one file discovery serves all findings and clicks');
+    const doc = host.openDocuments.find(doc => doc.uri.toString() === source.toString());
+    doc.version = 2;
+    host.documentEdited({document: doc});
+    const related = host.problems.get(artifact.toString())[0].relatedInformation[0];
+    assert.equal(related.location.range.start.line, 1, 'unsaved edits update the native Problems link');
+    assert.equal(host.sourceSearches.length, 1, 'buffer edits do not re-search the workspace');
+  } finally { host.folders = []; host.sourceFiles = []; host.openDocuments.length = 0; }
+});
+
+test('equally ranked Compact matches require a choice and stale graph actions are ignored', async () => {
+  await host.activate();
+  const root = await mkdtemp(path.join(tmpdir(), 'cirsie-source-ties-'));
+  const artifact = host.uri(path.join(root, 'sumTerms.zkir'));
+  await copyFile('tests/fixtures/synthetic-3.1-lint.zkir', artifact.fsPath);
+  const sources = ['a','b'].map(name => host.uri(path.join(root, name + '.compact')));
+  for (const file of sources) await writeFile(file.fsPath, 'export circuit sumTerms(unused: Field): [] {}');
+  host.folders = [{uri: host.uri(root)}]; host.sourceFiles = sources.slice().reverse();
+  const pick = host.quickPick;
+  try {
+    await execute('zkirExplorer.openFile', artifact);
+    await execute('zkirExplorer.graph');
+    await host.receive({type:'ready'});
+    const old = host.lastLoad().circuit.lint;
+    assert.match(old.findings[0].sourceLabel, /Choose/);
+    assert.equal(host.problems.get(artifact.toString())[0].relatedInformation.length, 2);
+    host.quickPick = async choices => choices.find(item => item.label.includes('b.compact'));
+    await host.receive({type:'openFinding', side:'baseline', findingIndex:0, revision:old.revision});
+    assert.equal(host.shown.uri.toString(), sources[1].toString());
+    await execute('zkirExplorer.openFile', artifact);
+    host.shown = undefined;
+    await host.receive({type:'openFinding', side:'baseline', findingIndex:0, revision:old.revision});
+    assert.equal(host.shown, undefined);
+  } finally { host.folders = []; host.sourceFiles = []; host.quickPick = pick; }
+});
+
+test('Remote workspace navigation retains the URI authority, scopes matches and bounds discovery', async () => {
+  await host.activate();
+  const root = await mkdtemp(path.join(tmpdir(), 'cirsie-source-remote-'));
+  const remote = (name, authority = 'ssh-remote+first') => host.uri(path.join(root, name), 'vscode-remote', authority);
+  const artifact = remote('sumTerms.zkir'), source = remote('source.compact'), other = remote('source.compact', 'ssh-remote+second');
+  await copyFile('tests/fixtures/synthetic-3.1-lint.zkir', artifact.fsPath);
+  await writeFile(source.fsPath, 'export circuit sumTerms(unused: Field): [] {}');
+  host.folders = [{uri: remote('', 'ssh-remote+second')}, {uri: remote('')}];
+  host.sourceFiles = [other, source];
+  try {
+    await execute('zkirExplorer.openFile', artifact);
+    const input = () => host.problems.get(artifact.toString())[0];
+    assert.equal(host.sourceSearches[0].base.uri.authority, 'ssh-remote+first');
+    assert.deepEqual(input().relatedInformation.map(info => info.location.uri.toString()), [source.toString()]);
+    await execute('zkirExplorer.openFinding', {side: 'baseline', findingIndex: 0});
+    assert.equal(host.shown.uri.toString(), source.toString());
+    const treeEntries = () => host.tree.getChildren(host.root().find(row => row.label === 'Lint'));
+    assert.ok(treeEntries().some(row => row.description.includes('circuit declaration only')));
+    host.sourceFiles = Array.from({length: 41}, (_, i) => remote(i + '.compact'));
+    await execute('zkirExplorer.openFile', artifact);
+    assert.equal(input().relatedInformation, undefined);
+    await execute('zkirExplorer.openFinding', {side: 'baseline', findingIndex: 0});
+    assert.equal(host.shown.uri.toString(), artifact.toString());
+    assert.deepEqual(host.shown.options.selection, input().range);
+    assert.match(host.status, /exceeds 40 Compact files/);
+  } finally { host.folders = []; host.sourceFiles = []; }
+});
+
 test('the graph shows a lint summary, marks rows and filters to findings', () => {
   const circuit = JSON.parse(JSON.stringify({version: {major: 3, minor: 1}, do_communications_commitment: false,
     inputs: [{name: '%a', type: 'Scalar<BLS12-381>'}, {name: '%b', type: 'Scalar<BLS12-381>'}], outputs: [],
@@ -218,10 +325,12 @@ test('the graph shows a lint summary, marks rows and filters to findings', () =>
   assert.equal(get('lint-panel').hidden, false);
   assert.equal(chip.getAttribute('aria-expanded'), 'true');
   assert.equal(window.document.activeElement, get('lint-panel-title'));
-  const entries = [...get('lint-list').querySelectorAll('li')].map(entry => entry.textContent);
-  assert.deepEqual(entries, ['WarningInput %b is never read. Check whether the circuit should use it.',
-    'NoteThe result of #1 add is never read.']);
-  get('lint-list').querySelector('button').click();
+  const entries = [...get('lint-list').querySelectorAll('.finding-message')].map(entry => entry.textContent);
+  assert.deepEqual(entries, ['Input %b is never read. Check whether the circuit should use it.',
+    'The result of #1 add is never read.']);
+  const buttons = [...get('lint-list').querySelectorAll('button')];
+  assert.equal(buttons[0].textContent, 'Show finding in ZKIR');
+  buttons.find(button => button.textContent === 'Show instruction #1').click();
   assert.equal(get('lint-panel').hidden, true);
   assert.match(get('heading').textContent, /#1\s/);
   assert.equal(get('lint-note').hidden, false);
