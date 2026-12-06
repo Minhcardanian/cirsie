@@ -2,7 +2,9 @@
 // Tools return compact, bounded JSON so an agent can inspect large circuits without flooding its context.
 import {once} from 'node:events';
 import {compareArtifacts} from './analysis.js';
+import path from 'node:path';
 import {createAnalysisCache} from './artifact-cache.js';
+import {readProvingSize} from './keys-node.js';
 import {applyConfig} from './config.js';
 import {readProjectConfig} from './config-node.js';
 import {trace} from './trace.js';
@@ -15,14 +17,14 @@ const pathProperty = description => ({type: 'string', minLength: 1, description}
 const artifactPath = pathProperty('Path to a .zkir artifact, absolute or relative to the server working directory.');
 const tools = [
   {name: 'analyze_zkir', title: 'Analyze ZKIR artifact',
-    description: 'Summarize a compiled Midnight ZKIR circuit: version, inputs, opcode counts, decoder coverage, diagnostics and lint counts.',
+    description: 'Summarize a compiled Midnight ZKIR circuit: version, inputs, opcode counts, decoder coverage, diagnostics, lint counts and, when the compiler wrote keys/<circuit>.verifier beside the zkir folder, the circuit size k read from that key.',
     inputSchema: {type: 'object', properties: {path: artifactPath}, required: ['path']}},
   {name: 'lint_zkir', title: 'Lint ZKIR artifact',
     description: 'List inputs and instructions whose values never reach a constraint, assertion, impact or output. Each finding identifies a structural review candidate.',
     inputSchema: {type: 'object', properties: {path: artifactPath,
       limit: {type: 'integer', minimum: 1, maximum: 500, default: 100}}, required: ['path']}},
   {name: 'compare_zkir', title: 'Compare two ZKIR builds',
-    description: 'Compare a baseline and candidate build of the same circuit: instruction changes, opcode count deltas, signature changes and new lint findings.',
+    description: 'Compare a baseline and candidate build of the same circuit: instruction changes, opcode count deltas, signature changes, new lint findings and the change in circuit size k when both builds have verifier keys.',
     inputSchema: {type: 'object', properties: {baseline: artifactPath, candidate: artifactPath,
       limit: {type: 'integer', minimum: 0, maximum: 500, default: 50, description: 'Maximum instruction changes and new findings to list.'}},
     required: ['baseline', 'candidate']}},
@@ -76,6 +78,7 @@ function summary(analysis) {
   instructions: facts.instructions, edges: analysis.edges.length,
   communicationsCommitment: facts.communicationsCommitment, opcodes: facts.opcodes,
   diagnostics: {count: diagnostics.length, first: diagnostics.slice(0, 20)},
+  provingSize: analysis.provingSize ?? {status: 'missing'},
   lint: {status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}), counts: lint.counts, sinks: lint.sinks,
     ...(lint.accepted ? {acceptedCount: lint.accepted.length, unmatched: lint.unmatched.slice(0, 100), unmatchedCount: lint.unmatched.length} : {})}};
 }
@@ -94,7 +97,7 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0', analyz
     const load = async file => {
       policy ??= readProjectConfig(cwd);
       const [analysis, config] = await Promise.all([loadRaw(file), policy]);
-      return applyConfig(analysis, config);
+      return {...applyConfig(analysis, config), provingSize: await readProvingSize(path.resolve(cwd, file))};
     };
     switch (name) {
       case 'analyze_zkir':
@@ -117,6 +120,7 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0', analyz
           instructions: {before: baseline.summary.instructions, after: candidate.summary.instructions},
           counts: comparison.counts, method: comparison.method, approximate: Boolean(comparison.fallback),
           provenance: comparison.provenance, metadata: comparison.metadata, histogramDelta: comparison.histogramDelta,
+          provingSize: {baseline: baseline.provingSize, candidate: candidate.provingSize, change: comparison.provingSize},
           ...(baseline.lint.unmatched || candidate.lint.unmatched ? {unmatched: {
             baseline: baseline.lint.unmatched?.slice(0, 100) ?? [], candidate: candidate.lint.unmatched?.slice(0, 100) ?? []},
             unmatchedCount: {baseline: baseline.lint.unmatched?.length ?? 0, candidate: candidate.lint.unmatched?.length ?? 0}} : {}),

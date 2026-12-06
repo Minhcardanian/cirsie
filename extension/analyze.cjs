@@ -17,6 +17,7 @@ async function run() {
       analysis = applyConfig(analysis, workerData.config);
     }
     if (workerData.configError) analysis.lint.configError = workerData.configError;
+    if (workerData.provingSize) analysis.provingSize = workerData.provingSize;
     const comparison = baseline ? compareArtifacts(baseline, analysis) : undefined;
     const markdown = comparison ? comparisonMarkdown(baseline, analysis, comparison) : undefined;
     parentPort.postMessage({analysis, comparison, markdown});

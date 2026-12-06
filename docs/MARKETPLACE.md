@@ -20,4 +20,4 @@ Open the first artifact as the baseline, then run **ZKIR Explorer: Compare with 
 
 ![The comparison shows how instruction counts and opcodes change between two compiled circuits.](cirsie-comparison.png)
 
-Cirsie reports structural changes. Proof validity, semantic equivalence and proving cost require separate analysis. [Setup, decoder coverage and CLI reference](https://github.com/Minhcardanian/cirsie#readme)
+Cirsie reports structural changes, and the circuit size k when the compiler has written a verifier key. Proof validity, semantic equivalence and proving time or memory require separate analysis. [Setup, decoder coverage and CLI reference](https://github.com/Minhcardanian/cirsie#readme)

@@ -1,6 +1,6 @@
 // One command that checks everything a change can break, in order of speed.
 // Usage: npm run validate [-- --full] [-- --watch]
-//   --full   also compiles the lint corpus, builds the web preview and runs the packaged VS Code smoke test
+//   --full   also compiles the lint corpus, checks circuit sizes from verifier keys, builds the web preview and runs the packaged VS Code smoke test
 //   --watch  re-runs the fast checks whenever src/, extension/, bin/, tests/ or scripts/ change
 import {spawn} from 'node:child_process';
 import {watch} from 'node:fs';
@@ -140,6 +140,9 @@ const checks = [
 if (args.has('--full')) {
   checks.push(['compiled lint corpus', async () => {
     const result = await run(process.execPath, ['scripts/corpus.mjs']);
+    return {...result, detail: result.code === 0 ? result.output.trim() : 'see output'};
+  }], ['circuit size from keys', async () => {
+    const result = await run(process.execPath, ['scripts/check-keys.mjs']);
     return {...result, detail: result.code === 0 ? result.output.trim() : 'see output'};
   }], ['web build', () => run(npx, ['vite', 'build'])],
     ['VS Code smoke', async () => {

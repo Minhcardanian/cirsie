@@ -66,6 +66,7 @@ async function activate(context) {
   let sourceRevision = 0;
   const sourceFileLimit = 40, sourceByteLimit = 256 * 1024;
   const {indexCompactSource} = await import('../src/compact-source.js');
+  const {readVerifierKey, describeProvingSize} = await import('../src/keys.js');
   const hasLintEntries = analysis => Boolean(analysis?.lint?.findings.length || analysis?.lint?.accepted?.length);
   function bufferLookup(circuit, document) {
     const text = document.getText();
@@ -264,7 +265,8 @@ async function activate(context) {
     if (vscode.workspace.getConfiguration('zkirExplorer').get('autoReload') !== false) {
       for (const [uri, analysis] of [[baseline?.uri, baseline], [candidateResult?.uri, candidateResult?.analysis]]) {
         if (!uri || isExample(uri)) continue;
-        for (const [file, allEvents] of [[configUri(uri), true], [uri, false]]) {
+        // Key generation finishes seconds after the zkir is written, so the key gets its own watcher.
+        for (const [file, allEvents] of [[configUri(uri), true], [uri, false], [verifierUri(uri), true]]) {
           if (!file || (!allEvents && file.scheme !== 'file')) continue;
           files.set(file.toString(), {pattern: new vscode.RelativePattern(vscode.Uri.joinPath(file, '..'),
             path.posix.basename(file.path)), allEvents});
@@ -394,6 +396,19 @@ async function activate(context) {
       'differs at this position', 'change', index);
   }
 
+  // Circuit size appears only when a verifier key sits beside the artifact; nothing is estimated.
+  function sizeRows(analysis, change) {
+    const text = describeProvingSize(analysis.provingSize);
+    if (!text) return [];
+    const size = analysis.provingSize;
+    const description = size.status !== 'read' ? 'Unknown · unreadable verifier key'
+      : change && change.delta ? `k ${change.before} → ${change.after} · domain ×${change.domainFactor}`
+      : `k = ${size.k}${size.stale ? ' · key older than artifact' : ''}`;
+    const row = item('Circuit size', description);
+    row.tooltip = size.status === 'read' ? `Circuit size ${text}.` : `Circuit ${text.replace(/^circuit /, '')}.`;
+    return [row];
+  }
+
   const tree = {
     onDidChangeTreeData: changed.event,
     getTreeItem(node) { return node; },
@@ -408,6 +423,7 @@ async function activate(context) {
           item('Instructions', String(instructions.length), instructions.length ? 'instructions' : undefined),
           item('Diagnostics', `${warnings.length} · ${decoder.status}`, warnings.length ? 'diagnostics' : undefined),
           lintNode(baseline.lint, 'lint'),
+          ...sizeRows(baseline),
           item('Artifact details', '', 'artifact'),
         ];
         if (candidateResult) {
@@ -487,6 +503,7 @@ async function activate(context) {
             item('Diagnostics', `${analysis.warnings.length} · ${analysis.decoder.status}`,
               analysis.warnings.length ? 'cdiagnostics' : undefined),
             lintNode(analysis.lint, 'clint', comparison.lint?.newFindings?.length),
+            ...sizeRows(analysis, comparison.provingSize),
             item('Candidate details', '', 'cartifact'),
             clear,
           ];
@@ -530,6 +547,31 @@ async function activate(context) {
     }
   }
 
+  // `compact compile` writes build/zkir/<circuit>.zkir and, unless --skip-zk, build/keys/<circuit>.verifier.
+  function verifierUri(uri) {
+    const parts = uri.path.split('/');
+    if (parts.length < 3 || parts[parts.length - 2] !== 'zkir') return null;
+    return vscode.Uri.joinPath(uri, '..', '..', 'keys', parts[parts.length - 1].replace(/\.zkir$/, '') + '.verifier');
+  }
+  async function readProvingSize(uri, artifactStat) {
+    const keyUri = verifierUri(uri);
+    if (!keyUri) return {status: 'missing'};
+    const source = 'keys/' + path.posix.basename(keyUri.path);
+    try {
+      const info = await vscode.workspace.fs.stat(keyUri);
+      if (info.size > 1024 * 1024) return {status: 'unreadable', reason: 'the file is larger than a verifier key', source};
+      const key = readVerifierKey(await vscode.workspace.fs.readFile(keyUri));
+      if ('reason' in key) return {status: 'unreadable', reason: key.reason, source};
+      const proverUri = vscode.Uri.joinPath(keyUri, '..', path.posix.basename(keyUri.path).replace(/\.verifier$/, '.prover'));
+      const prover = await Promise.resolve(vscode.workspace.fs.stat(proverUri)).catch(() => null);
+      return {status: 'read', ...key, keyBytes: info.size, source, ...(prover ? {proverKeyBytes: prover.size} : {}),
+        ...(info.mtime < artifactStat.mtime ? {stale: true} : {})};
+    } catch (error) {
+      if (error.code === 'FileNotFound' || error.code === 'ENOENT') return {status: 'missing'};
+      return {status: 'unreadable', reason: error.message || String(error.code), source};
+    }
+  }
+
   async function readArtifact(uri, isCandidate, token, reference) {
     const configured = vscode.workspace.getConfiguration('zkirExplorer').get('maxArtifactBytes');
     const maxBytes = Number.isInteger(configured)
@@ -542,7 +584,8 @@ async function activate(context) {
     if (token.isCancellationRequested) return;
     const bytes = await vscode.workspace.fs.readFile(uri);
     checkSize(bytes.byteLength);
-    const input = {bytes, name: path.posix.basename(uri.path), maxBytes, ...await configOptions(uri)};
+    const input = {bytes, name: path.posix.basename(uri.path), maxBytes, ...await configOptions(uri),
+      provingSize: await readProvingSize(uri, stat)};
     if (isCandidate) {
       input.baseline = {
         data: {instructions: reference.data.instructions},
@@ -551,6 +594,7 @@ async function activate(context) {
         decoder: reference.decoder,
         diagnostics: reference.diagnostics,
         lint: reference.lint,
+        provingSize: reference.provingSize,
       };
     }
     return runWorker(input, token);

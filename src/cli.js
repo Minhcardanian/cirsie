@@ -7,6 +7,8 @@ import path from 'node:path';
 import {analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
 import {limits} from './parser.js';
 import {trace} from './trace.js';
+import {describeProvingSize, sizeProblem} from './keys.js';
+import {readProvingSize} from './keys-node.js';
 
 export const usage = `Usage: cirsie <command> [options]
 
@@ -23,7 +25,8 @@ Options
   --sarif                        lint or diff: print SARIF 2.1.0
   --fail-on <rules>              lint: warning | note (alias info)
                                  diff: comma-separated changes, metadata, lint,
-                                 opcode:<name>, instructions:+<n> or instructions:+<n>%
+                                 opcode:<name>, instructions:+<n>, instructions:+<n>%
+                                 or k (circuit size from the verifier keys rose)
   --direction backward|forward   trace direction (default backward)
   --depth <n>                    trace depth (default 2)
   --limit <n>                    trace node limit (default 200)
@@ -95,6 +98,14 @@ export function diffFailures(baseline, candidate, comparison, rules) {
       const amount = Number(rule.slice(14).replace('%', ''));
       const allowed = rule.endsWith('%') ? before * (1 + amount / 100) : before + amount;
       if (after > allowed) failures.push(`instructions grew ${before} → ${after}, above ${rule.slice(13)}`);
+    } else if (rule === 'k') {
+      const size = comparison.provingSize;
+      if (!size) {
+        const problems = [['baseline', baseline], ['candidate', candidate]]
+          .flatMap(([side, analysis]) => sizeProblem(analysis.provingSize) ? [`${side} has ${sizeProblem(analysis.provingSize)}`] : []);
+        failures.push(`circuit size unknown: ${problems.join('; ')}`);
+      }
+      else if (size.delta > 0) failures.push(`circuit size rose k ${size.before} → ${size.after} (proving domain ×${size.domainFactor})`);
     } else throw new UsageError(`Unknown --fail-on rule ${rule}.`);
   }
   return failures;
@@ -114,6 +125,11 @@ function lintText(analysis) {
   return lines.join('\n');
 }
 
+function sizeLines(size) {
+  const text = describeProvingSize(size);
+  return text ? [`  ${text.startsWith('circuit size') ? text : 'circuit size ' + text}`] : [];
+}
+
 function analyzeText(analysis) {
   const {artifact, decoder, summary, lint} = analysis;
   const top = [...summary.opcodes].sort((a, b) => b.count - a.count).slice(0, 8)
@@ -124,6 +140,7 @@ function analyzeText(analysis) {
     `  opcodes ${top || 'none'}`,
     `  diagnostics ${analysis.diagnostics.length}` +
       ` · lint ${lint.status === 'complete' ? `${lint.counts.warning} warnings, ${lint.counts.info} notes` : 'skipped'}`,
+    ...sizeLines(analysis.provingSize),
     `  sha256 ${artifact.sha256}`,
   ].join('\n');
 }
@@ -133,6 +150,12 @@ function diffText(baseline, candidate, comparison) {
   const lines = [`${baseline.artifact.name} → ${candidate.artifact.name} (${provenance.state})`,
     `  instructions ${baseline.summary.instructions} → ${candidate.summary.instructions}` +
       ` · matched ${counts.matched} · added ${counts.added} · removed ${counts.removed} · positional ${counts.positionalDifferences}`];
+  if (comparison.provingSize) {
+    const {before, after, delta, domainFactor} = comparison.provingSize;
+    lines.push(`  circuit size k ${before} → ${after}${delta ? ` (proving domain ×${domainFactor})` : ''}, from the verifier keys`);
+  } else if ([baseline, candidate].some(side => side.provingSize?.status === 'read' || side.provingSize?.status === 'unreadable')) {
+    lines.push(`  circuit size not compared: ${[baseline, candidate].map(side => sizeProblem(side.provingSize) ?? `k = ${side.provingSize.k}`).join(' → ')}`);
+  }
   for (const {opcode, before, after, delta} of histogramDelta) lines.push(`  ${opcode} ${before} → ${after} (${delta > 0 ? '+' : ''}${delta})`);
   const added = comparison.lint.newFindings;
   if (added?.length) lines.push(`  new lint findings: ${added.length}`, ...added.map(finding => `    ${finding.message}`));
@@ -168,7 +191,7 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
       if (!file) throw new UsageError(`${command} needs an artifact path.`);
       policy ??= readProjectConfig(cwd);
       const [raw, config] = await Promise.all([loadArtifact(file, {cwd, maxBytes: options.maxBytes, version}), policy]);
-      const analysis = applyConfig(raw, config);
+      const analysis = {...applyConfig(raw, config), provingSize: await readProvingSize(path.resolve(cwd, file))};
       for (const entry of reportUnmatched ? analysis.lint.unmatched ?? [] : []) {
         stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
       }

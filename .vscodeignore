@@ -15,3 +15,4 @@
 !src/config.js
 !src/lint-rules.js
 !src/compact-source.js
+!src/keys.js

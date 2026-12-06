@@ -9,7 +9,7 @@ Use the Cirsie MCP tools with paths to the requested `.zkir` files. Start Claude
 
 ## Inspect a fresh build
 
-Call `analyze_zkir` with the artifact path. Record the ZKIR version, decoder status and instruction count. On a partial decode, report the decoder diagnostics and the skipped lint status. On a complete decode, call `lint_zkir` and report each review candidate by code and subject. Distinguish accepted findings from active findings when a workspace policy applies.
+Call `analyze_zkir` with the artifact path. Record the ZKIR version, decoder status and instruction count. If `provingSize.status` is `read`, report k and its source key; if it is `missing`, say the build was compiled without keys rather than guessing a size. On a partial decode, report the decoder diagnostics and the skipped lint status. On a complete decode, call `lint_zkir` and report each review candidate by code and subject. Distinguish accepted findings from active findings when a workspace policy applies.
 
 ## Explain a finding
 
@@ -17,6 +17,6 @@ Use `get_instruction` when the finding includes an instruction index. For a name
 
 ## Review a change
 
-Call `compare_zkir` with baseline and candidate versions of the same circuit. Check decoder coverage on both sides, instruction and opcode deltas, changes to inputs or outputs, and new active lint findings. Inspect changed instructions on the side where they occur. For a PR gate that fails on new findings or instruction growth above five percent, run the same artifacts through `node "${CLAUDE_PLUGIN_ROOT}/bin/cirsie.mjs" diff baseline.zkir candidate.zkir --fail-on lint,instructions:+5%`. The CLI returns 0 when the gate passes, 1 when a rule matches and 2 for an input or usage error.
+Call `compare_zkir` with baseline and candidate versions of the same circuit. Check decoder coverage on both sides, instruction and opcode deltas, changes to inputs or outputs, new active lint findings and `provingSize.change` when both builds have verifier keys. Each +1 in k doubles the proving domain. Inspect changed instructions on the side where they occur. For a PR gate that fails on new findings or instruction growth above five percent, run the same artifacts through `node "${CLAUDE_PLUGIN_ROOT}/bin/cirsie.mjs" diff baseline.zkir candidate.zkir --fail-on lint,instructions:+5%`. The CLI returns 0 when the gate passes, 1 when a rule matches and 2 for an input or usage error.
 
-Keep conclusions tied to the decoded instructions. Reachability provides structural evidence. Proof validity, equality of program behavior and proving cost need independent evidence.
+Keep conclusions tied to the decoded instructions. Reachability provides structural evidence. Proof validity, equality of program behavior and proving time or memory need independent evidence; k is the only size fact Cirsie reports, and only from a verifier key.

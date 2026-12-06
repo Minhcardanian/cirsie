@@ -20,7 +20,7 @@ Cirsie opens the text artifact at the end of this pipeline. The bundled artifact
 - **See what changed between builds.** Compare the same circuit before and after a source change to see opcode counts and changed instructions. The bundled comparison shows how changing `x + 1` to `x * x + 1` introduces a `mul` instruction.
 - **Investigate an unfamiliar artifact.** Inspect raw instructions alongside decoded operands and warnings for unsupported opcodes or unresolved identifiers.
 
-Cirsie performs structural inspection. Proof verification, semantic equivalence, and estimates of proving cost are outside its scope.
+Cirsie performs structural inspection. Proof verification, semantic equivalence, and estimates of proving time or memory are outside its scope. When the compiler has written a verifier key, Cirsie reports the circuit size it records.
 
 ## Set up Cirsie
 
@@ -76,7 +76,7 @@ After **Compare with Candidate**, the sidebar shows a **Candidate** node with it
 
 Besides instructions, a comparison reports the ZKIR version, ordered input signature, output types and the communications commitment flag. Output types are shown as unavailable, not as empty, for ZKIR versions that do not record them. Indexed ZKIR 2.0 artifacts carry only an input count, so inputs are compared by count. The report also says whether the artifacts are byte-identical, differ only in formatting (same parsed content, different hashes), or differ in content.
 
-The JSON export keeps `schema_version` 1 and adds fields only: `artifact.contentSha256` (SHA-256 of the canonical parsed JSON), `comparison.metadata` (`version`, `commitment`, `inputs`, `outputs`), `comparison.provenance` (`bytesIdentical`, `contentIdentical`, `state`) `comparison.fieldsMatch`, a `lint` object on each artifact and `comparison.lint.newFindings`. Existing fields are unchanged.
+The JSON export keeps `schema_version` 1 and adds fields only: `artifact.contentSha256` (SHA-256 of the canonical parsed JSON), `comparison.metadata` (`version`, `commitment`, `inputs`, `outputs`), `comparison.provenance` (`bytesIdentical`, `contentIdentical`, `state`) `comparison.fieldsMatch`, a `lint` object on each artifact, `comparison.lint.newFindings`, a `provingSize` object on each artifact and `comparison.provingSize` (`before`, `after`, `delta`, `domainFactor`, or `null` without both keys). Existing fields are unchanged.
 
 ### Find values nothing constrains
 
@@ -124,6 +124,14 @@ compact compile +0.37.0 --skip-zk path/to/contract.compact ./build
 
 Open the relevant `build/zkir/<circuit>.zkir` file. The `--skip-zk` option emits the circuit artifacts while skipping key generation.
 
+### Circuit size from verifier keys
+
+A compile without `--skip-zk` writes `build/keys/<circuit>.verifier` beside `build/zkir/<circuit>.zkir`. The key records the size parameter k that key generation chose: the circuit is laid out in a domain of 2^k rows. Cirsie reads k and the public-input count from the key and shows them in the sidebar as **Circuit size**, in `cirsie analyze`, in comparisons and in the `analyze_zkir` and `compare_zkir` tools. A comparison shows the change as a domain factor: each +1 in k doubles the domain. `cirsie diff --fail-on k` fails when k rises, and also when either build has no key.
+
+Cirsie reads k from the key. It does not estimate k from the instructions, because the size depends on the lookup tables and gadgets the prover lays out, not on opcode counts. It shows no time or memory figures, which depend on the machine. Midnight publishes [measured proving time and memory by k](https://docs.midnight.network/guides/local-proving) for one reference machine. A key older than its artifact may describe an earlier circuit, for example after a later `--skip-zk` build. Cirsie marks such a key and does not compare it, so `--fail-on k` fails instead of passing on an old size. The editor watches the key as well as the artifact, because key generation finishes seconds after the artifact is written. Cirsie accepts only the `midnight:verifier-key[v7]` layout and checks the two copies of k inside it. Any other layout is reported as unreadable.
+
+`node scripts/check-keys.mjs` compiles two corpus contracts with key generation. It checks that k from each of the six verifier keys equals the k reported by the toolchain's own `zkir-v3 mock-compile` for the same artifact. `npm run validate -- --full` runs this check.
+
 ### Decoder coverage
 
 Cirsie decodes data flow with structural rules pinned to upstream revisions. This is structural coverage, not authoritative validation: it is not the Ledger type checker, a proof verifier, or a semantic equivalence check.
@@ -156,7 +164,7 @@ cirsie diff old/update.zkir new/update.zkir --fail-on opcode:ec_mul,instructions
 cirsie trace build/zkir/update.zkir '#12' --direction backward --depth 3
 ```
 
-Every command takes `--json`, and `diff` also takes `--markdown`. The exit code is 0 on success, 1 when a `--fail-on` rule matches, and 2 for usage or input errors. `diff --fail-on` accepts `changes`, `metadata`, `lint`, `opcode:<name>` (the count rose), `instructions:+<n>` and `instructions:+<n>%`. Use it in CI to stop a source change from silently growing a circuit.
+Every command takes `--json`, and `diff` also takes `--markdown`. The exit code is 0 on success, 1 when a `--fail-on` rule matches, and 2 for usage or input errors. `diff --fail-on` accepts `changes`, `metadata`, `lint`, `opcode:<name>` (the count rose), `instructions:+<n>`, `instructions:+<n>%` and `k` (the circuit size in the verifier keys rose). Use it in CI to stop a source change from silently growing a circuit.
 
 ### Gate a pull request and download its reports
 

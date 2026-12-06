@@ -3,6 +3,7 @@ import {canonicalJson, compareInstructions} from './compare.js';
 import {lintAnalysis, newFindings} from './lint.js';
 import {describeSelector} from './config.js';
 import {locate} from './locate.js';
+import {compareProvingSize, describeProvingSize, sizeProblem} from './keys.js';
 
 const schemaVersion = 1;
 
@@ -109,18 +110,19 @@ export function compareArtifacts(baseline, candidate) {
   if (baseline.lint?.allFindings || candidate.lint?.allFindings) {
     lint.newStructuralFindings = diffLint(structural(baseline.lint), structural(candidate.lint));
   }
-  return {...result, counts, histogramDelta, lint, coverage: {
+  return {...result, counts, histogramDelta, lint,
+    provingSize: compareProvingSize(baseline.provingSize, candidate.provingSize), coverage: {
     baseline: baseline.decoder.status, candidate: candidate.decoder.status,
   }, metadata, provenance: compareProvenance(baseline, candidate),
   fieldsMatch: result.changes.length === 0 && metadataMatches};
 }
 
-function artifactEvidence({artifact, decoder, summary, diagnostics, lint}) {
+function artifactEvidence({artifact, decoder, summary, diagnostics, lint, provingSize}) {
   if (lint?.allFindings) {
     const {allFindings, allCounts, findings, counts, ...other} = lint;
     lint = {...other, findings: allFindings, counts: allCounts, activeFindings: findings, activeCounts: counts};
   }
-  return {artifact, decoder, summary, diagnostics, ...(lint ? {lint} : {})};
+  return {artifact, decoder, summary, diagnostics, ...(lint ? {lint} : {}), ...(provingSize ? {provingSize} : {})};
 }
 
 export function analysisJson(baseline, candidate, comparison) {
@@ -203,6 +205,17 @@ function lintLines(baseline, candidate, comparison) {
     lines.join('\n')];
 }
 
+function provingSizeLine(baseline, candidate, {provingSize}) {
+  if (provingSize) {
+    const {before, after, delta, domainFactor} = provingSize;
+    const change = delta === 0 ? 'unchanged' : delta > 0 ? `proving domain ×${domainFactor}` : `proving domain ÷${1 / domainFactor}`;
+    return `- Circuit size: k ${before} → ${after} (${change}; read from the verifier keys)\n`;
+  }
+  if (![baseline, candidate].some(side => describeProvingSize(side.provingSize))) return '';
+  const sides = [baseline, candidate].map(side => sizeProblem(side.provingSize) ?? `k = ${side.provingSize.k}`);
+  return `- Circuit size not compared: ${sides.map(escapeMarkdown).join(' → ')}\n`;
+}
+
 export function comparisonMarkdown(baseline, candidate, comparison) {
   const {changes, histogramDelta, counts, fallback} = comparison;
   const detail = changes.slice(0, 100).map(({beforeIndex, afterIndex}) => {
@@ -225,6 +238,7 @@ export function comparisonMarkdown(baseline, candidate, comparison) {
       `- Decoder coverage: ${coverage}\n` +
       `- Cirsie ${baseline.decoder.version}, schema version ${schemaVersion}\n` +
       `- Comparison: ${alignmentDescription(comparison)}\n` +
+      provingSizeLine(baseline, candidate, comparison) +
       `- Matched: ${counts.matched} · Added: ${counts.added} · Removed: ${counts.removed} · Positional differences: ${counts.positionalDifferences}`,
     'Matches compare parsed JSON, preserving array order and identifier spelling. Position-based results can include shifted instructions. This structural comparison makes no claim about equivalence or proof cost.',
     ...metadataLines(comparison),
