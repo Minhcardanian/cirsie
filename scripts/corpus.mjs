@@ -9,7 +9,8 @@ import {analyzeArtifact, compareArtifacts} from '../src/analysis.js';
 import {diffFailures} from '../src/cli.js';
 
 const corpus = fileURLToPath(new URL('../tests/corpus/', import.meta.url));
-const compiler = '0.36.1';
+// The pinned compiler. Override with CIRSIE_COMPACT to try another release.
+const compiler = process.env.CIRSIE_COMPACT ?? '0.37.0';
 
 function compile(...args) {
   return execFileSync('compact', ['compile', '+' + compiler, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
@@ -24,13 +25,14 @@ function subject({code, input, instructionIndex}) {
 async function check(group, work) {
   const contracts = JSON.parse(await readFile(path.join(corpus, group, 'cases.json'), 'utf8'));
   const seen = new Set();
-  const totals = {circuits: 0, matched: 0, extra: 0, missed: 0};
+  const totals = {circuits: 0, matched: 0, extra: 0, missed: 0, largest: 0};
   for (const {source, circuits} of contracts) {
     assert.ok(!seen.has(source), `Duplicate corpus contract: ${source}`);
     seen.add(source);
-    const expectations = group === 'upstream' ? Object.fromEntries(circuits.map(name => [name, []])) : circuits;
+    // A list names circuits that must be clean. An object maps each circuit to its labeled findings.
+    const expectations = Array.isArray(circuits) ? Object.fromEntries(circuits.map(name => [name, []])) : circuits;
     const names = Object.keys(expectations).sort();
-    if (group === 'upstream') assert.equal(names.length, circuits.length, `${source}: duplicate circuit`);
+    if (Array.isArray(circuits)) assert.equal(names.length, circuits.length, `${source}: duplicate circuit`);
     assert.ok(names.length, `${source}: no labeled circuits`);
 
     const output = await mkdtemp(path.join(work, group + '-'));
@@ -57,6 +59,7 @@ async function check(group, work) {
         else { expected.splice(index, 1); totals.matched++; }
       }
       totals.circuits++;
+      totals.largest = Math.max(totals.largest, analysis.summary.instructions);
       totals.extra += extra.length;
       totals.missed += expected.length;
       if (extra.length || expected.length) {
@@ -85,10 +88,11 @@ async function run() {
   try {
     const clean = await check('upstream', work);
     const seeded = await check('seeded', work);
-    console.log(`Compact ${version}. Clean: ${clean.circuits} circuits, ${clean.extra} unexpected. ` +
+    console.log(`Compact ${version}. Upstream: ${clean.circuits} circuits up to ${clean.largest} instructions, ` +
+      `${clean.matched} labeled, ${clean.extra} unexpected, ${clean.missed} missed. ` +
       `Seeded: ${seeded.circuits} circuits, TP ${seeded.matched}, FP ${seeded.extra}, FN ${seeded.missed}.`);
     assert.ok(clean.circuits >= 10 && seeded.circuits >= 5, 'Expected at least 10 real and 5 seeded circuits');
-    assert.equal(clean.extra + seeded.extra + seeded.missed, 0, 'Corpus findings differ from the labeled expectations');
+    assert.equal(clean.extra + clean.missed + seeded.extra + seeded.missed, 0, 'Corpus findings differ from the labeled expectations');
   } finally {
     await rm(work, {recursive: true, force: true});
   }

@@ -4,8 +4,10 @@ export const limits = Object.freeze({
   artifactBytes: 4 * 1024 * 1024,
   instructions: 20_000,
   signatureItems: 10_000,
-  entriesPerInstruction: 512,
-  instructionBytes: 16 * 1024,
+  // Compact emits one impact per ledger write, so a Bytes<1024> map key produces about 2,050 entries.
+  // These caps only stop a single pathological instruction; the file, value and edge caps bound total work.
+  entriesPerInstruction: 65_536,
+  instructionBytes: 1024 * 1024,
   edges: 60_000,
   jsonValues: 250_000,
   jsonDepth: 40,

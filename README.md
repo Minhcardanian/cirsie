@@ -39,9 +39,9 @@ In VS Code, open the Command Palette and run **Extensions: Install from VSIX…*
 
 ### Open a finding in Compact source
 
-Start in the clone with the extension installed and Compact 0.36.1 available (`compact update 0.36.1 --no-set-default`). Open this folder in VS Code so Cirsie can find the contract beside its build.
+Start in the clone with the extension installed and Compact 0.37.0 available (`compact update 0.37.0 --no-set-default`). Open this folder in VS Code so Cirsie can find the contract beside its build.
 
-1. In the project terminal, run `compact compile +0.36.1 --skip-zk tests/corpus/seeded/arithmetic.compact ./build`.
+1. In the project terminal, run `compact compile +0.37.0 --skip-zk tests/corpus/seeded/arithmetic.compact ./build`.
 2. Run **ZKIR Explorer: Open Baseline** and choose `build/zkir/sumTerms.zkir`. Open **ZKIR Explorer** in the Activity Bar and expand **Lint**. The circuit declares `%second.1` but never reads it.
 3. Run **ZKIR Explorer: Explain a Lint Finding** and select the unused input. The graph says that no instruction reads it. Return to **Lint** and select that finding. **Approximate Compact source** opens `second` on line 15 of `arithmetic.compact`. The return expression uses only `first`. The Problems panel keeps the exact ZKIR range and provides a related link to the Compact selection.
 
@@ -98,25 +98,28 @@ Findings are review candidates, not confirmed bugs. Cirsie follows data flow, no
 
 ### Lint precision and recall
 
-The corpus builds five official Midnight contracts and seven labeled arithmetic cases from source with Compact 0.36.1. It requires every emitted circuit to decode completely and matches each finding by rule and exact input or instruction. An unexpected note also fails the check.
+The corpus builds six official Midnight contracts, two OpenZeppelin multisig contracts and seven labeled arithmetic cases from source with Compact 0.37.0. Its largest circuit, the token issuer's `burn`, has 732 instructions. It requires every emitted circuit to decode completely and matches each finding by rule and exact input or instruction. An unexpected or missing note also fails the check.
 
 | Labeled corpus | Circuits | Expected findings | Matched | Unexpected | Missed | Precision | Recall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Official examples and Counter DApp template | 14 | 0 | 0 | 0 | 0 | — | — |
+| Official examples and Counter DApp template | 20 | 2 | 2 | 0 | 0 | 100% | 100% |
+| OpenZeppelin token issuer and ECDSA multisig | 15 | 0 | 0 | 0 | 0 | — | — |
 | Seeded arithmetic cases | 7 | 7 | 7 | 0 | 0 | 100% | 100% |
-| Combined | 21 | 7 | 7 | 0 | 0 | 100% | 100% |
+| Combined | 42 | 9 | 9 | 0 | 0 | 100% | 100% |
+
+The two upstream findings are notes in the voting example's `cast`. The circuit computes `voterKey(sk)` once only to pass it to the `voterPath` witness, so that hash and its byte conversion reach no constraint. A second `voterKey(sk)` call is checked against the path.
 
 Five seeds leave an input unused. In one, the compiler discards a `disclose(...)` expression. In another, the circuit returns one reading publicly and omits an intended equality check. Cirsie flags the unused reference reading. Two other seeds leave a witness value disconnected. A disclosure that reaches an output counts as anchored even if it has no separate assertion. The percentages describe these cases. The compiler can erase source expressions, and the corpus supplies no recall estimate for other rules or compiler versions.
 
-Run `compact update 0.36.1 --no-set-default` and `node scripts/corpus.mjs --require-compiler` to reproduce the table. The full validator skips the corpus if the Compact executable is absent. An installed Compact with a missing pin fails with the install command. [Contract sources, licenses and selection](tests/corpus/upstream/README.md)
+Run `compact update 0.37.0 --no-set-default` and `node scripts/corpus.mjs --require-compiler` to reproduce the table. Set `CIRSIE_COMPACT` to try another installed release. The full validator skips the corpus if the Compact executable is absent. An installed Compact with a missing pin fails with the install command. [Contract sources, licenses and selection](tests/corpus/upstream/README.md)
 
 ### Inspect a circuit from your own contract
 
-If you already have a UTF-8 JSON `.zkir` file, run **ZKIR Explorer: Open Baseline** and select it. To generate one from Compact source, install the Compact toolchain and use a compiler version appropriate for your project. This example pins the same compiler release used for the bundled circuits. [Compact installation guide](https://docs.midnight.network/getting-started/installation)
+If you already have a UTF-8 JSON `.zkir` file, run **ZKIR Explorer: Open Baseline** and select it. To generate one from Compact source, install the Compact toolchain and use a compiler version appropriate for your project. This example pins the release the lint corpus is checked against. [Compact installation guide](https://docs.midnight.network/getting-started/installation)
 
 ```sh
-compact update 0.36.1 --no-set-default
-compact compile +0.36.1 --skip-zk path/to/contract.compact ./build
+compact update 0.37.0 --no-set-default
+compact compile +0.37.0 --skip-zk path/to/contract.compact ./build
 ```
 
 Open the relevant `build/zkir/<circuit>.zkir` file. The `--skip-zk` option emits the circuit artifacts while skipping key generation.
@@ -250,18 +253,20 @@ Relative artifact paths resolve against the server's working directory. Results 
 
 ### Limits
 
-Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`), with at most 20,000 instructions and 60,000 dependency edges. Comparison matches exact parsed instructions, so a renamed identifier appears as a removal and an addition. Matching first takes the common prefix and suffix. The rest gets an exact longest common subsequence while it fits a 2,000,000-cell budget. Beyond that, instructions that occur once on each side anchor the alignment, and each section between anchors is aligned exactly. A section that still exceeds the budget is compared by position, and the report marks the result approximate. The Markdown report lists the first 100 differences with the total. The JSON export and the sidebar list all of them.
+Cirsie reads artifacts up to 4 MiB by default (`zkirExplorer.maxArtifactBytes`), with at most 20,000 instructions and 60,000 dependency edges. A single instruction may hold up to 65,536 operand entries and 1 MiB of JSON, enough for the wide `impact` Compact emits when a ledger write stores a `Bytes<1024>` value. Comparison matches exact parsed instructions, so a renamed identifier appears as a removal and an addition. Matching first takes the common prefix and suffix. The rest gets an exact longest common subsequence while it fits a 2,000,000-cell budget. Beyond that, instructions that occur once on each side anchor the alignment, and each section between anchors is aligned exactly. A section that still exceeds the budget is compared by position, and the report marks the result approximate. The Markdown report lists the first 100 differences with the total. The JSON export and the sidebar list all of them.
 
 ### Performance
 
-Private Party’s `claimFees` is the largest artifact in the 21-circuit corpus by bytes and instruction count. It has 7,385 bytes, 89 instructions and 34 edges. On a Ryzen 7 5800H with Node 22.13.1 and Chromium 149, median analysis took 15.0 ms, same-artifact comparison 9.9 ms and a fresh worker 140.2 ms. The real graph message was 32,338 bytes.
+The OpenZeppelin token issuer's `burn` is the largest artifact in the 42-circuit corpus. It has 73,105 bytes, 732 instructions and 971 edges. On a Ryzen 7 5800H with Node 22.13.1 and Chromium 149, median analysis took 35.6 ms, same-artifact comparison 9.8 ms and a fresh worker 132.1 ms. The graph message was 291,104 bytes. The table shows medians of three benchmark runs, each with 200 selection moves.
 
-| Viewport | First graph frame | Selection p95 across 88 moves | Most list rows mounted |
+| Viewport | First graph frame | Selection p95 | Most list rows mounted |
 | --- | ---: | ---: | ---: |
-| 1200 × 900 | 85.9 ms | 23.0 ms | 26 |
-| 375 × 800 | 70.6 ms | 22.5 ms | 8 |
+| 1200 × 900 | 108.7 ms | 17.2 ms | 26 |
+| 375 × 800 | 62.8 ms | 16.9 ms | 8 |
 
-Reproduce with `node scripts/benchmark.mjs --artifact build/zkir/claimFees.zkir --chrome /path/to/chromium`. Frame timings include connector layout and exclude VS Code IPC and display paint.
+A compiler test case with 2,020 instructions and one 2,051-operand `impact` analyzed in 120.6 ms, with a 17.1 ms selection p95 at 1200 × 900. Across 1,152 artifacts compiled from 217 public contracts, every artifact decoded completely.
+
+Reproduce with `compact compile +0.37.0 --skip-zk tests/corpus/upstream/openzeppelin/multisig/examples/NativeShieldedTokenIssuerExample.compact ./build` and `node scripts/benchmark.mjs --artifact build/zkir/burn.zkir --chrome /path/to/chromium`. A refused artifact is reported as a table row instead of stopping the run. Frame timings include connector layout and exclude VS Code IPC and display paint.
 
 ### Explain a finding and inspect a change
 

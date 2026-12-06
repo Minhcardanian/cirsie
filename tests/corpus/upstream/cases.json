@@ -3,5 +3,8 @@
   {"source": "counter.compact", "circuits": ["increment"]},
   {"source": "hello-world.compact", "circuits": ["storeMessage"]},
   {"source": "leaderboard.compact", "circuits": ["submitScore", "verifyOwnership"]},
-  {"source": "private-party.compact", "circuits": ["checkIn", "claimFees", "closeEntry", "rsvp", "startParty"]}
+  {"source": "private-party.compact", "circuits": ["checkIn", "claimFees", "closeEntry", "rsvp", "startParty"]},
+  {"source": "voting.compact", "circuits": {"addAdminKey": [], "cast": [{"code": "no_effect", "instructionIndex": 43}, {"code": "unused_result", "instructionIndex": 44}], "closeEarly": [], "count": [], "enrol": [], "open": []}},
+  {"source": "openzeppelin/multisig/examples/NativeShieldedTokenIssuerExample.compact", "circuits": ["burn", "burnFromSelf", "decimals", "getNonce", "getSignerCount", "getThreshold", "isSigner", "mint", "mintToSelf", "name", "symbol", "tokenColor"]},
+  {"source": "openzeppelin/multisig/test/mocks/MockSecp256k1EcdsaMultisig3To3.compact", "circuits": ["assertApprovals", "getSignerCount", "getThreshold"]}
 ]

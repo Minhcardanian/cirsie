@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {Worker} from 'node:worker_threads';
 import {analyzeArtifact, compareArtifacts} from '../src/analysis.js';
+import {ArtifactError} from '../src/parser.js';
 import {createHost} from '../tests/support/vscode-host.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -170,7 +171,17 @@ try {
   console.log('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
   for await (const {file, name, candidate, comparison} of cases(work)) {
     const bytes = await readFile(file);
-    const analyzed = await threeRuns(() => analyzeArtifact(bytes, path.basename(file), 'bench'));
+    const title = name.replaceAll('|', '\\|').replace(/[\r\n]/g, ' ');
+    let analyzed;
+    try {
+      analyzed = await threeRuns(() => analyzeArtifact(bytes, path.basename(file), 'bench'));
+    } catch (error) {
+      // A refused artifact is a result, not a crash: report it and measure the rest.
+      if (!(error instanceof ArtifactError)) throw error;
+      console.log(`| ${title} | ${bytes.byteLength} | refused | | | | | | | ${error.code}: ${error.message} |`);
+      process.exitCode = 1;
+      continue;
+    }
     const comparedTo = await analyzeArtifact(candidate ?? bytes, 'candidate.zkir', 'bench');
     const compared = await threeRuns(() => compareArtifacts(analyzed.value, comparedTo));
     const worker = await threeRuns(() => freshWorker(bytes, path.basename(file)));
@@ -182,7 +193,6 @@ try {
     const message = host.lastLoad();
     const {instructions, edges, lint} = message.circuit;
     const {method, approximate, counts} = compared.value;
-    const title = name.replaceAll('|', '\\|').replace(/[\r\n]/g, ' ');
     console.log(`| ${title} | ${bytes.byteLength} | ${instructions.length} | ${edges.length} | ${fixed(analyzed.ms)} | ${fixed(compared.ms)} | ` +
       `${fixed(worker.ms)} | ${Buffer.byteLength(JSON.stringify(message))} | ${lint.findings.length} | ${comparison}, ` +
       `${method}${approximate ? ' (approximate)' : ''}, ${counts.matched} matched, ${counts.added} added, ${counts.removed} removed |`);

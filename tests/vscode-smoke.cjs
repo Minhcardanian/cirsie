@@ -177,7 +177,7 @@ async function compiledWalkthrough(folder) {
   await fs.copyFile(path.join(__dirname, 'corpus', 'seeded', sourceName), path.join(folder.fsPath, sourceName));
   const started = Date.now();
   try {
-    await run('compact', ['compile', '+0.36.1', '--skip-zk', sourceName, './build'], {cwd: folder.fsPath, timeout: 180000});
+    await run('compact', ['compile', '+0.37.0', '--skip-zk', sourceName, './build'], {cwd: folder.fsPath, timeout: 180000});
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     console.log('Walkthrough skipped because Compact is unavailable.');

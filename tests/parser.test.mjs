@@ -23,6 +23,16 @@ test('tracks ZKIR 3.0 dependencies and multiple outputs', () => {
   assert.equal(result.warnings.length, 0);
 });
 
+test('decodes the wide impact Compact emits for a Bytes<1024> map write', () => {
+  // Compact 0.37.0 compiles `map.insert(key as Bytes<1024>, key)` to one impact with 2,051 inputs.
+  const bytes = Array.from({length: 1024}, (_, index) => `%b.${index}`);
+  const result = decode({version: {major: 3, minor: 1}, do_communications_commitment: false, outputs: [],
+    inputs: bytes.map(name => ({name, type: 'Scalar<BLS12-381>'})),
+    instructions: [{op: 'impact', guard: '0x01', inputs: ['0x01', '0x02', '0x03', ...bytes, ...bytes]}]});
+  assert.equal(result.decoder.status, 'complete');
+  assert.equal(result.edges.length, 2048);
+});
+
 test('routes output operands by serialized ZKIR minor version', () => {
   const legacy = decode({...circuit, instructions: [{op: 'output', val: '%x'}]});
   const current = decode({...circuit, version: {major: 3, minor: 1}, outputs: ['Scalar<BLS12-381>'],
