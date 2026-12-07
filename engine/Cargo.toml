@@ -1,0 +1,15 @@
+[package]
+name = "cirsie-engine"
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Native analysis engine for the Cirsie CLI: decodes, lints, compares and traces ZKIR artifacts."
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

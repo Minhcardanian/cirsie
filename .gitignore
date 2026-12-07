@@ -1,4 +1,4 @@
-# Dependencies and generated application bundles
+# Dependencies, generated application bundles and the Rust engine build
 node_modules/
 dist/
 coverage/
@@ -38,3 +38,4 @@ AGENT_HANDOFF.md
 screenshots/
 *.cpuprofile
 .claude/settings.local.json
+engine/target/

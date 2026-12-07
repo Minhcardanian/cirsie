@@ -7,6 +7,7 @@
 - Check lint against 78 compiled circuits from Compact 0.37.0, including Midnight's NFT contracts and OpenZeppelin's token issuer, ECDSA multisig and confidential token.
 - Open circuits above the default 20,000 instructions with `--max-instructions` (up to 500,000) or `zkirExplorer.maxInstructions` (up to 100,000). Large circuits decode about 40% faster.
 - Read the circuit size from Compact 0.30 and 0.31 verifier keys (format v6) as well as current ones.
+- Analyze, lint, compare and trace large circuits 3.5 to 4.7 times faster in the CLI with the optional native engine (Rust, `engine/`). Its output is byte for byte the same as the JavaScript core's.
 - Follow an unconstrained value through the dependency graph, navigate instructions by keyboard, and open a changed instruction from a comparison.
 - Open approximate Compact source matches from a finding. The Problems panel retains the precise location in the compiled artifact.
 - Record reviewed findings in `.cirsie.json`, including the reason for accepting each finding. Share the policy across the editor, CLI, MCP server and SARIF reports.

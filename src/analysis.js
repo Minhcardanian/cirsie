@@ -91,8 +91,8 @@ function compareProvenance(baseline, candidate) {
     state: bytesIdentical ? 'identical-bytes' : contentIdentical ? 'content-identical' : 'content-differs'};
 }
 
-export function compareArtifacts(baseline, candidate) {
-  const result = compareInstructions(baseline.data.instructions, candidate.data.instructions);
+/** @param {ReturnType<typeof compareInstructions>} [result] the instruction alignment, when the native engine already computed it */
+export function compareArtifacts(baseline, candidate, result = compareInstructions(baseline.data.instructions, candidate.data.instructions)) {
   const a = new Map(baseline.summary.opcodes.map(row => [row.opcode, row.count]));
   const b = new Map(candidate.summary.opcodes.map(row => [row.opcode, row.count]));
   const histogramDelta = [...new Set([...a.keys(), ...b.keys()])].sort().flatMap(opcode => {
@@ -131,22 +131,52 @@ function artifactEvidence({artifact, decoder, summary, diagnostics, lint, provin
   return {artifact, decoder, summary, diagnostics, ...(lint ? {lint} : {}), ...(provingSize ? {provingSize} : {})};
 }
 
-export function analysisJson(baseline, candidate, comparison) {
+function report(baseline, candidate, comparison, graph) {
+  const side = analysis => {
+    const {instructions, edges} = graph(analysis);
+    return {...artifactEvidence(analysis), instructions, graph: {edges, omittedCount: 0}};
+  };
   const result = {
     schema_version: schemaVersion,
     tool: {name: 'Cirsie', version: baseline.decoder.version},
-    baseline: {...artifactEvidence(baseline), instructions: baseline.instructions,
-      graph: {edges: baseline.edges, omittedCount: 0}},
+    baseline: side(baseline),
   };
   if (candidate && comparison) {
-    result.candidate = {...artifactEvidence(candidate), instructions: candidate.instructions,
-      graph: {edges: candidate.edges, omittedCount: 0}};
+    result.candidate = side(candidate);
     if (comparison.lint && 'newStructuralFindings' in comparison.lint) {
       const {newStructuralFindings, newFindings, ...other} = comparison.lint;
       result.comparison = {...comparison, lint: {...other, newFindings: newStructuralFindings, newActiveFindings: newFindings}};
     } else result.comparison = comparison;
   }
-  return JSON.stringify(result) + '\n';
+  return result;
+}
+
+export function analysisJson(baseline, candidate, comparison) {
+  return JSON.stringify(report(baseline, candidate, comparison, analysis => analysis)) + '\n';
+}
+
+/**
+ * The same report as text pieces and byte arrays, in output order. Analyses from the native engine carry
+ * their instructions and edges as pre-serialized JSON `fragments`, which are written as they are.
+ * @returns {(string | Uint8Array)[]}
+ */
+export function analysisJsonParts(baseline, candidate, comparison) {
+  const marker = `\u0001cirsie-fragment-${Math.random().toString(36).slice(2)}-`;
+  const fragments = [];
+  const hold = bytes => marker + (fragments.push(bytes) - 1);
+  const text = JSON.stringify(report(baseline, candidate, comparison, analysis => analysis.fragments
+    ? {instructions: hold(analysis.fragments[0]), edges: hold(analysis.fragments[1])} : analysis)) + '\n';
+  // Each placeholder is serialized as a quoted string, with its control character escaped.
+  const quoted = JSON.stringify(marker).slice(0, -1);
+  const parts = [];
+  let last = 0;
+  for (let at = text.indexOf(quoted); at !== -1; at = text.indexOf(quoted, last)) {
+    const close = text.indexOf('"', at + quoted.length);
+    parts.push(text.slice(last, at), fragments[Number(text.slice(at + quoted.length, close))]);
+    last = close + 1;
+  }
+  parts.push(text.slice(last));
+  return parts;
 }
 
 const escapeMarkdown = text => String(text).replace(/[\r\n\u2028\u2029]/g, ' ')

@@ -15,6 +15,7 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 | M9 · Circuit size | Done | k read from v6 and v7 verifier keys and cross-checked against each toolchain's ZKIR tool. |
 | M10 · Formal uniqueness | Declined | See 2026-12-06. |
 | M11 · Large circuits | Done | Opt-in limits up to 500,000 instructions (CLI) and 100,000 (editor), measured on real circuits. |
+| M12 · Native engine | Done | The CLI's decode, lint, locations, hashes, comparison and trace in Rust, byte for byte equal to the JavaScript core on 285 artifacts. |
 
 ## Log
 
@@ -71,3 +72,10 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 - The editor sends the whole graph to its view. At 200,000 instructions that message is 86 MB and headless Chromium failed, so the editor ceiling is 100,000.
 - v6 verifier keys (midnight-zk-stdlib 1.x, Compact 0.30 and 0.31) store k once, at byte 50, after a fixed 12-byte architecture. All 16 sampled keys agreed with `zkir mock-compile`. [stdlib 1.3.0 writer](https://github.com/midnightntwrk/midnight-zk/blob/369fa9d0553280daee9016b86004caea80ee6259/zk_stdlib/src/lib.rs#L1322-L1330)
 - The corpus gained Midnight's NFT contracts (Apache-2.0) and OpenZeppelin's confidential token. Midnight DID does not compile with 0.37.0, and Kitties is GPL-3.0, so both stay out.
+
+**2026-12-07 · Native engine.**
+- A WebAssembly core was rejected after measurement. The extension and MCP server need JavaScript objects, and on the 407,311-instruction probe the result is 156 MB of JSON that took 8.5 s to parse back, longer than the whole JavaScript analysis.
+- The engine instead serves the CLI, where large circuits are opened. It decodes, lints, locates, hashes, compares and traces in Rust, and returns the graph as JSON that the CLI writes to stdout without parsing. Hashing and locating run on their own threads.
+- Its JSON layer follows JavaScript rules: key order with integer keys first, the last value of a repeated key, number formatting, and escapes for lone surrogates. Every CLI mode gave byte-identical stdout, stderr and exit codes on 285 artifacts (1,630 commands) and on the four probes, including diffs.
+- On the probe, `lint` takes 1.5 s instead of 6.8 s, `analyze --json` 2.4 s instead of 9.0 s, and `diff` against its first 200,000 instructions 2.9 s instead of 10.3 s.
+- The extension's editor stays on the JavaScript core. Its limit is the size of the graph message, not decoding.

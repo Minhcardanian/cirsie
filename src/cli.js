@@ -4,8 +4,9 @@ import {sarifReport} from './sarif.js';
 // Command-line front end for scripts, CI and agents. Every command can print JSON.
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
-import {analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
-import {limits, maxInstructionLimit} from './parser.js';
+import {analysisJson, analysisJsonParts, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
+import {checkArtifactSize, limits, limitsFor, maxInstructionLimit} from './parser.js';
+import {engineAnalysis, enginePath, runEngine} from './engine-node.js';
 import {trace} from './trace.js';
 import {describeProvingSize, sizeProblem} from './keys.js';
 import {readProvingSize} from './keys-node.js';
@@ -142,7 +143,7 @@ function analyzeText(analysis) {
     .map(({opcode, count}) => `${opcode} ${count}`).join(', ');
   return [
     `${artifact.name} · ZKIR ${artifact.zkirVersion} · ${decoder.status} decode`,
-    `  instructions ${summary.instructions} · inputs ${summary.inputs.length} · edges ${analysis.edges.length}`,
+    `  instructions ${summary.instructions} · inputs ${summary.inputs.length} · edges ${analysis.edgeCount ?? analysis.edges.length}`,
     `  opcodes ${top || 'none'}`,
     `  diagnostics ${analysis.diagnostics.length}` +
       ` · lint ${lint.status === 'complete' ? `${lint.counts.warning} warnings, ${lint.counts.info} notes` : 'skipped'}`,
@@ -168,9 +169,9 @@ function diffText(baseline, candidate, comparison) {
   return lines.join('\n');
 }
 
-function traceText(analysis, result) {
+function traceText(result) {
   const name = node => node.input !== undefined ? `input ${node.input}` : `#${node.index} ${node.opcode}`;
-  const lines = [`${result.direction} trace from #${result.start} ${analysis.instructions[result.start].opcode}, depth ${result.depth}`];
+  const lines = [`${result.direction} trace from #${result.start} ${result.nodes[0].opcode}, depth ${result.depth}`];
   for (const node of result.nodes.slice(1)) lines.push(`${'  '.repeat(node.depth)}${name(node)}`);
   if (result.truncated) lines.push('  (node limit reached)');
   if (result.beyondDepth) lines.push(`  ${result.beyondDepth} more beyond depth ${result.depth}`);
@@ -184,35 +185,60 @@ export function parseIndex(value) {
 }
 
 /** Runs one command. Returns the exit code; never calls process.exit. */
-export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version = '0.0.0', serve} = {}) {
+export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version = '0.0.0', serve, engine = enginePath()} = {}) {
   const write = text => stdout.write(text.endsWith('\n') ? text : text + '\n');
+  const writeParts = parts => { for (const part of parts) stdout.write(part); };
   try {
     const {command, args, options} = parseArgs(argv);
     if (options.help || !command) { write(usage); return command || options.help ? 0 : 2; }
     if (options.sarif && (!['lint', 'diff'].includes(command) || options.json || options.markdown)) {
       throw new UsageError('--sarif requires lint or diff and selects its own output format.');
     }
-    let policy;
-    const load = async (file, reportUnmatched = true) => {
-      if (!file) throw new UsageError(`${command} needs an artifact path.`);
-      policy ??= readProjectConfig(cwd);
-      const [raw, config] = await Promise.all([loadArtifact(file, {cwd, maxBytes: options.maxBytes, maxInstructions: options.maxInstructions, version}), policy]);
-      const analysis = {...applyConfig(raw, config), provingSize: await readProvingSize(path.resolve(cwd, file))};
-      for (const entry of reportUnmatched ? analysis.lint.unmatched ?? [] : []) {
-        stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
+    const {maxBytes, maxInstructions} = options;
+    // Analyzes the artifacts with the native engine when it is built, else with the JavaScript core.
+    // Only the candidate of a comparison reports .cirsie.json entries that match nothing.
+    const load = async (files, request = {}) => {
+      for (const file of files) if (!file) throw new UsageError(`${command} needs an artifact path.`);
+      const policy = readProjectConfig(cwd);
+      let raws, engineResult;
+      if (engine) {
+        const read = async file => {
+          const bytes = await readFile(path.resolve(cwd, file));
+          checkArtifactSize(bytes.byteLength, limitsFor({maxBytes, maxInstructions}).artifactBytes);
+          return bytes;
+        };
+        const analyzed = Promise.all(files.map(read)).then(inputs => runEngine(engine, inputs, {maxInstructions, ...request}));
+        [engineResult] = await Promise.all([analyzed, policy]);
+        raws = engineResult.sides.map((side, i) => engineAnalysis(side, path.basename(path.resolve(cwd, files[i])), version,
+          engineResult.fragments.slice(2 * i, 2 * i + 2)));
+      } else {
+        raws = await Promise.all(files.map(file => Promise.all([loadArtifact(file, {cwd, maxBytes, maxInstructions, version}), policy])
+          .then(([raw]) => raw)));
       }
-      return analysis;
+      const config = await policy;
+      const analyses = [];
+      for (const [i, raw] of raws.entries()) {
+        const analysis = {...applyConfig(raw, config), provingSize: await readProvingSize(path.resolve(cwd, files[i]))};
+        for (const entry of i === raws.length - 1 ? analysis.lint.unmatched ?? [] : []) {
+          stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
+        }
+        analyses.push(analysis);
+      }
+      return {analyses, comparison: engineResult?.comparison, trace: engineResult?.sides[0].trace};
     };
+    const report = (baseline, candidate, comparison) => baseline.fragments
+      ? writeParts(analysisJsonParts(baseline, candidate, comparison)) : write(analysisJson(baseline, candidate, comparison));
     const failRules = options.failOn;
     switch (command) {
       case 'analyze': {
-        const analysis = await load(args[0]);
-        write(options.json ? analysisJson(analysis) : analyzeText(analysis));
+        const {analyses: [analysis]} = await load([args[0]], {graph: options.json});
+        if (options.json) report(analysis);
+        else write(analyzeText(analysis));
         return 0;
       }
       case 'lint': {
         for (const rule of failRules) if (!['warning', 'note', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or note, not ${rule}.`);
-        const analysis = await load(args[0]);
+        const {analyses: [analysis]} = await load([args[0]]);
         const {lint} = analysis;
         if (options.sarif) write(JSON.stringify(sarifReport(analysis, args[0], cwd)));
         else write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
@@ -222,20 +248,27 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
       }
       case 'diff': {
         if (args.length < 2) throw new UsageError('diff needs a baseline and a candidate.');
-        const [baseline, candidate] = await Promise.all([load(args[0], false), load(args[1])]);
-        const comparison = compareArtifacts(baseline, candidate);
+        const loaded = await load(args.slice(0, 2), {graph: options.json});
+        const [baseline, candidate] = loaded.analyses;
+        const comparison = compareArtifacts(baseline, candidate, loaded.comparison);
         const failures = diffFailures(baseline, candidate, comparison, failRules);
         if (options.sarif) write(JSON.stringify(sarifReport(candidate, args[1], cwd, {baseline, comparison})));
         else if (options.markdown) write(comparisonMarkdown(baseline, candidate, comparison));
-        else if (options.json) write(analysisJson(baseline, candidate, comparison));
+        else if (options.json) report(baseline, candidate, comparison);
         else write(diffText(baseline, candidate, comparison));
         for (const failure of failures) stderr.write(`fail-on: ${failure}\n`);
         return failures.length ? 1 : 0;
       }
       case 'trace': {
-        const analysis = await load(args[0]);
-        const result = trace(analysis, parseIndex(args[1]), options);
-        write(options.json ? JSON.stringify(result) : traceText(analysis, result));
+        // Load errors come before a bad instruction number, as without the engine.
+        let start, badIndex;
+        try { start = parseIndex(args[1]); } catch (error) { badIndex = error; }
+        const {direction, depth, limit} = options;
+        const loaded = await load([args[0]], badIndex ? {} : {trace: {start, direction, depth, limit}});
+        if (badIndex) throw badIndex;
+        if (loaded.trace?.error) throw new RangeError(loaded.trace.error);
+        const result = loaded.trace ?? trace(loaded.analyses[0], start, options);
+        write(options.json ? JSON.stringify(result) : traceText(result));
         return 0;
       }
       case 'mcp':

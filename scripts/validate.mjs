@@ -19,6 +19,8 @@ function run(command, argv, {input, quiet = true, cwd = root} = {}) {
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; if (!quiet) process.stdout.write(chunk); });
     child.stderr.on('data', chunk => { output += chunk; if (!quiet) process.stderr.write(chunk); });
+    child.on('error', error => resolve({code: 1, output: error.message}));
+    child.stdin.on('error', () => {});
     child.stdin.end(input ?? '');
     child.on('close', code => resolve({code, output}));
   });
@@ -49,6 +51,18 @@ async function packagedImports() {
 
 const checks = [
   ['typecheck', () => run(npx, ['tsc', '--noEmit'])],
+  // The unit tests compare the engine with the JavaScript core, so it is built before them.
+  ['native engine', async () => {
+    const manifest = ['--manifest-path', 'engine/Cargo.toml'];
+    const cargo = await run('cargo', ['--version']);
+    if (cargo.code) return {code: 0, detail: 'skipped: install Rust (cargo) to build and test the engine'};
+    const schema = await run(process.execPath, ['scripts/engine-schema.mjs', '--check']);
+    if (schema.code) return schema;
+    const built = await run('cargo', ['build', '--release', ...manifest]);
+    if (built.code) return built;
+    const tested = await run('cargo', ['test', '--release', ...manifest]);
+    return {...tested, detail: tested.code ? 'cargo test failed' : `built; ${tested.output.match(/(\d+) passed/)?.[1] ?? '?'} Rust tests passed`};
+  }],
   ['unit tests', async () => {
     const result = await run(process.execPath, ['--test', ...(await testFiles())]);
     const pass = result.output.match(/# pass (\d+)/)?.[1], fail = result.output.match(/# fail (\d+)/)?.[1];

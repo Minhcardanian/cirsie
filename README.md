@@ -124,6 +124,8 @@ Every command takes `--json`, `--max-bytes` and `--max-instructions`. `lint` and
 
 SARIF 2.1.0 uses the lint codes as rule IDs, with paths relative to the working directory. In CI, run `cirsie diff` on the two builds and let the exit code fail the job.
 
+**Native engine.** For large circuits, build the Rust engine once with `cargo build --release --manifest-path engine/Cargo.toml`. The CLI then uses it for `analyze`, `lint`, `diff` and `trace`, and its output is byte for byte the same as without it. Set `CIRSIE_ENGINE` to a binary path to use another build, or to `off` to use the JavaScript core. The editor, browser preview and MCP server always use the JavaScript core.
+
 ## Agents (MCP and Claude Code)
 
 `cirsie mcp` serves six read-only tools over stdio:
@@ -172,6 +174,14 @@ With the plugin, run `/cirsie:cirsie-review` and give it the paths of the two ar
 | First 100,000 instructions of Passport's variable WebAuthn probe | 100,000 | 875 ms | 3.0 s | 474 ms |
 | The whole probe, CLI only | 407,311 | 5.5 s, 0.84 GB | | |
 
+With the native engine the CLI handles the whole probe 3.5 to 4.7 times faster. The times below are wall time including Node start-up, medians of three runs:
+
+| Command on the 407,311-instruction probe | JavaScript core | Native engine |
+| --- | ---: | ---: |
+| `cirsie lint` | 6.8 s | 1.5 s |
+| `cirsie analyze --json` (190 MB of output) | 9.0 s | 2.4 s |
+| `cirsie diff` against its first 200,000 instructions | 10.3 s | 2.9 s |
+
 All 1,152 artifacts compiled from 217 public contracts decoded completely. Reproduce with `node scripts/benchmark.mjs --artifact build/zkir/burn.zkir --chrome /path/to/chromium`, adding `--max-bytes` and `--max-instructions` for large circuits.
 
 **Browser preview.** `npm run dev` serves the same analyzer at `http://127.0.0.1:5173`. Files stay in the browser.
@@ -179,7 +189,7 @@ All 1,152 artifacts compiled from 217 public contracts decoded completely. Repro
 ## Development
 
 ```sh
-npm run validate               # typecheck, unit tests, CLI, MCP, VSIX contents
+npm run validate               # typecheck, native engine (if cargo is installed), unit tests, CLI, MCP, VSIX contents
 npm run validate -- --full     # + compiled corpus, key check, web build, VS Code smoke
 npm run validate:watch         # fast checks on save
 npm run test:vscode [-- 1.85.0]  # packaged VSIX in an isolated profile (needs a display; WSLg works)
