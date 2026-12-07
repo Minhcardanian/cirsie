@@ -18,4 +18,4 @@ cirsie trace build/zkir/update.zkir '#3' --direction forward
 cirsie diff before/update.zkir after/update.zkir --fail-on lint,instructions:+5%
 ```
 
-Exit status 0 means the command succeeded, 1 means a gate matched, and 2 indicates a usage or input error. For an MCP client, use `cirsie` as the command and `mcp` as its argument. The server reads and writes JSON-RPC over stdio. [Command and configuration reference](https://github.com/Minhcardanian/cirsie#use-cirsie-from-a-terminal-ci-or-an-agent)
+Exit status 0 means the command succeeded, 1 means a gate matched, and 2 indicates a usage or input error. For an MCP client, use `cirsie` as the command and `mcp` as its argument. The server reads and writes JSON-RPC over stdio. [Command and configuration reference](https://github.com/Minhcardanian/cirsie#cli)
