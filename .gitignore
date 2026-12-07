@@ -32,3 +32,9 @@ Thumbs.db
 !tests/fixtures/synthetic-*.zkir
 # Four hand-authored instructions from the upstream stable 3.2 type-inference test
 !tests/fixtures/upstream-3.2-types.zkir
+
+# Agent handoff notes, screenshots and local assistant settings
+AGENT_HANDOFF.md
+screenshots/
+*.cpuprofile
+.claude/settings.local.json
