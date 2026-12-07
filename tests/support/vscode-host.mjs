@@ -13,7 +13,7 @@ export function createHost() {
     commands: new Map(), contexts: new Map(), documents: [], posted: [], infos: [], errors: [],
     state: new Map(), exported: new Map(), gates: new Map(),
     receive: undefined, tree: undefined, serializer: undefined, provider: undefined,
-    folders: [], autoReload: true, sourceFiles: [], sourceSearches: [], openDocuments: [],
+    folders: [], autoReload: true, settings: {maxArtifactBytes: 4 * 1024 * 1024, maxInstructions: 20_000}, sourceFiles: [], sourceSearches: [], openDocuments: [],
     saveDialog: async () => undefined, quickPick: async items => items[0],
   };
   class EventEmitter { event = () => {}; fire() {} dispose() {} }
@@ -43,7 +43,7 @@ export function createHost() {
     ...editor, ViewColumn: {Active: 1},
     Uri: {joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts), base.scheme, base.authority), parse: uri},
     workspace: {
-      getConfiguration: () => ({get: key => key === 'autoReload' ? host.autoReload : 4 * 1024 * 1024}),
+      getConfiguration: () => ({get: key => key === 'autoReload' ? host.autoReload : host.settings[key]}),
       getWorkspaceFolder: workspaceFolder,
       onDidChangeTextDocument: fn => { host.documentEdited = fn; return disposable(); },
       onDidCloseTextDocument: fn => { host.documentClosed = fn; return disposable(); },

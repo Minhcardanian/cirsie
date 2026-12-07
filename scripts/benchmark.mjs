@@ -1,4 +1,5 @@
 // node scripts/benchmark.mjs [--artifact file.zkir] [--chrome /path/to/chrome-headless-shell]
+//   [--max-bytes <n>] [--max-instructions <n>]   raise the analysis limits, as the CLI and editor settings do
 import {spawn} from 'node:child_process';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {cpus, platform, release, tmpdir, totalmem} from 'node:os';
@@ -7,13 +8,16 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {Worker} from 'node:worker_threads';
 import {analyzeArtifact, compareArtifacts} from '../src/analysis.js';
-import {ArtifactError} from '../src/parser.js';
+import {ArtifactError, limits, limitsFor} from '../src/parser.js';
 import {createHost} from '../tests/support/vscode-host.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const {values: {artifact, chrome = process.env.CHROME}} = parseArgs({options: {
-  artifact: {type: 'string'}, chrome: {type: 'string'},
+const {values: {artifact, chrome = process.env.CHROME, ...raised}} = parseArgs({options: {
+  artifact: {type: 'string'}, chrome: {type: 'string'}, 'max-bytes': {type: 'string'}, 'max-instructions': {type: 'string'},
 }});
+const caps = {maxBytes: Number(raised['max-bytes'] ?? limits.artifactBytes),
+  maxInstructions: Number(raised['max-instructions'] ?? limits.instructions)};
+try { limitsFor(caps); } catch (error) { console.error(`benchmark: ${error.message}`); process.exit(2); }
 const encode = value => new TextEncoder().encode(JSON.stringify(value));
 
 async function threeRuns(run) {
@@ -62,7 +66,7 @@ async function* cases(work) {
 
 function freshWorker(bytes, name) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('../extension/analyze.cjs', import.meta.url), {workerData: {bytes, name}});
+    const worker = new Worker(new URL('../extension/analyze.cjs', import.meta.url), {workerData: {bytes, name, ...caps}});
     worker.once('message', message => message.error ? reject(Error(message.error)) : resolve());
     worker.once('error', reject);
   });
@@ -162,6 +166,7 @@ async function chromium(work, markup, message) {
 const fixed = value => value === undefined ? 'n/a' : value.toFixed(1);
 const work = await mkdtemp(path.join(tmpdir(), 'cirsie-benchmark-'));
 const host = createHost();
+host.settings = {maxArtifactBytes: caps.maxBytes, maxInstructions: caps.maxInstructions};
 let panel;
 host.mock.window.createWebviewPanel = () => (panel = host.panel());
 try {
@@ -174,7 +179,7 @@ try {
     const title = name.replaceAll('|', '\\|').replace(/[\r\n]/g, ' ');
     let analyzed;
     try {
-      analyzed = await threeRuns(() => analyzeArtifact(bytes, path.basename(file), 'bench'));
+      analyzed = await threeRuns(() => analyzeArtifact(bytes, path.basename(file), 'bench', caps));
     } catch (error) {
       // A refused artifact is a result, not a crash: report it and measure the rest.
       if (!(error instanceof ArtifactError)) throw error;
@@ -182,7 +187,7 @@ try {
       process.exitCode = 1;
       continue;
     }
-    const comparedTo = await analyzeArtifact(candidate ?? bytes, 'candidate.zkir', 'bench');
+    const comparedTo = await analyzeArtifact(candidate ?? bytes, 'candidate.zkir', 'bench', caps);
     const compared = await threeRuns(() => compareArtifacts(analyzed.value, comparedTo));
     const worker = await threeRuns(() => freshWorker(bytes, path.basename(file)));
     host.state.clear();

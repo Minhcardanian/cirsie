@@ -2,7 +2,8 @@ const vscode = require('vscode');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {Worker} = require('node:worker_threads');
-const byteSetting = require('../package.json').contributes.configuration.properties['zkirExplorer.maxArtifactBytes'];
+const settings = require('../package.json').contributes.configuration.properties;
+const byteSetting = settings['zkirExplorer.maxArtifactBytes'], instructionSetting = settings['zkirExplorer.maxInstructions'];
 
 const pageSize = 200;
 const examples = {
@@ -573,9 +574,11 @@ async function activate(context) {
   }
 
   async function readArtifact(uri, isCandidate, token, reference) {
-    const configured = vscode.workspace.getConfiguration('zkirExplorer').get('maxArtifactBytes');
-    const maxBytes = Number.isInteger(configured)
-      ? Math.max(byteSetting.minimum, Math.min(configured, byteSetting.maximum)) : byteSetting.default;
+    const configuration = vscode.workspace.getConfiguration('zkirExplorer');
+    const clamp = (value, setting) => Number.isInteger(value)
+      ? Math.max(setting.minimum, Math.min(value, setting.maximum)) : setting.default;
+    const maxBytes = clamp(configuration.get('maxArtifactBytes'), byteSetting);
+    const maxInstructions = clamp(configuration.get('maxInstructions'), instructionSetting);
     const checkSize = bytes => {
       if (bytes > maxBytes) throw Error(`File is ${bytes} bytes. The configured limit is ${maxBytes} bytes.`);
     };
@@ -584,7 +587,7 @@ async function activate(context) {
     if (token.isCancellationRequested) return;
     const bytes = await vscode.workspace.fs.readFile(uri);
     checkSize(bytes.byteLength);
-    const input = {bytes, name: path.posix.basename(uri.path), maxBytes, ...await configOptions(uri),
+    const input = {bytes, name: path.posix.basename(uri.path), maxBytes, maxInstructions, ...await configOptions(uri),
       provingSize: await readProvingSize(uri, stat)};
     if (isCandidate) {
       input.baseline = {
@@ -670,7 +673,8 @@ async function activate(context) {
       return current();
     } catch (error) {
       if (current()) session.lastError = error.message;
-      if (current()) vscode.window.showErrorMessage(`Could not open ZKIR${restore ? ' saved baseline' : ''}: ${error.message}`);
+      const hint = /limit/.test(error.message) ? ' Raise zkirExplorer.maxArtifactBytes and zkirExplorer.maxInstructions to open it.' : '';
+      if (current()) vscode.window.showErrorMessage(`Could not open ZKIR${restore ? ' saved baseline' : ''}: ${error.message}${hint}`);
       return false;
     }
   }

@@ -231,9 +231,17 @@
           "type": "integer",
           "default": 4194304,
           "minimum": 1024,
-          "maximum": 16777216,
+          "maximum": 33554432,
           "scope": "application",
-          "description": "Maximum size in bytes of an imported ZKIR artifact."
+          "description": "Maximum size in bytes of an imported ZKIR artifact. Large circuits average about 100 bytes per instruction."
+        },
+        "zkirExplorer.maxInstructions": {
+          "type": "integer",
+          "default": 20000,
+          "minimum": 1,
+          "maximum": 100000,
+          "scope": "application",
+          "description": "Maximum number of instructions to analyze. To open a larger circuit, raise this and zkirExplorer.maxArtifactBytes together. 100,000 instructions take about 3 seconds and a 42 MB graph view; for larger circuits use the CLI."
         },
         "zkirExplorer.autoReload": {
           "type": "boolean",

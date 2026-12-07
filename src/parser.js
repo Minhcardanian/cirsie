@@ -13,6 +13,26 @@ export const limits = Object.freeze({
   jsonDepth: 40,
 });
 
+/** The highest instruction limit a caller may request. A 407,311-instruction circuit analyzes in about 5.5 s and 0.84 GB. */
+export const maxInstructionLimit = 500_000;
+
+/**
+ * Limits for one analysis. Raising the instruction limit scales the edge and JSON value caps with it,
+ * at the default ratios of 3 edges and 12.5 JSON values per instruction.
+ * @param {number | {maxBytes?: number, maxInstructions?: number}} [options] a byte limit, or both limits
+ */
+export function limitsFor(options = {}) {
+  const {maxBytes = limits.artifactBytes, maxInstructions = limits.instructions} =
+    typeof options === 'number' ? {maxBytes: options} : options;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('The byte limit must be a positive integer.');
+  if (!Number.isSafeInteger(maxInstructions) || maxInstructions < 1 || maxInstructions > maxInstructionLimit) {
+    throw new RangeError(`The instruction limit must be an integer from 1 to ${maxInstructionLimit}.`);
+  }
+  if (maxBytes === limits.artifactBytes && maxInstructions === limits.instructions) return limits;
+  return Object.freeze({...limits, artifactBytes: maxBytes, instructions: maxInstructions,
+    edges: Math.max(limits.edges, 3 * maxInstructions), jsonValues: Math.max(limits.jsonValues, Math.ceil(12.5 * maxInstructions))});
+}
+
 export class ArtifactError extends Error {
   constructor(code, message) {
     super(message);
@@ -40,29 +60,73 @@ const isHex = value => /^-?0x(?:[0-9a-f]{2})+$/i.test(value);
 const isLegacyHex = value => /^-?(?:[0-9a-f]{2})+$/i.test(value);
 const unsignedFields = new Set(['bits', 'count', 'start', 'len', 'index']);
 
-function inspectJson(value, depth = 0, budget = {values: 0}) {
-  if (++budget.values > limits.jsonValues) throw exceeded('JSON value count', limits.jsonValues);
-  if (depth > limits.jsonDepth) throw exceeded('JSON depth', limits.jsonDepth);
+function inspectJson(value, caps, depth = 0, budget = {values: 0}) {
+  if (++budget.values > caps.jsonValues) throw exceeded('JSON value count', caps.jsonValues);
+  if (depth > caps.jsonDepth) throw exceeded('JSON depth', caps.jsonDepth);
   if (typeof value === 'number' && (!Number.isFinite(value) ||
       (Number.isInteger(value) && !Number.isSafeInteger(value)))) {
     throw invalid('A JSON number is outside the safely representable range.');
   }
   if (value && typeof value === 'object') {
-    for (const child of Object.values(value)) inspectJson(child, depth + 1, budget);
+    for (const child of Object.values(value)) inspectJson(child, caps, depth + 1, budget);
   }
 }
 
+/** A field spec such as `inputs[]`, `pair[2]` or `guard?`, parsed once per schema. */
+const compileSpec = spec => ({field: fieldName(spec), optional: spec.endsWith('?'), list: spec.includes('['), pair: spec.endsWith('[2]')});
+
+// Large circuits repeat the same few dozen opcodes hundreds of thousands of times, so each opcode's field
+// layout is parsed once per schema instead of once per instruction.
+const plans = new WeakMap();
+function planFor(schema, opcode, indexed) {
+  let byOpcode = plans.get(schema);
+  if (!byOpcode) plans.set(schema, byOpcode = new Map());
+  let plan = byOpcode.get(opcode);
+  if (!plan) {
+    const [operandSpecs, definitionSpecs, metadataSpecs] = schema.instructions[opcode];
+    const operands = specs(operandSpecs).map(compileSpec);
+    const definitions = indexed ? [] : specs(definitionSpecs).map(compileSpec);
+    const metadata = specs(metadataSpecs);
+    const literal = opcode === 'load_imm' ? compileSpec('imm') : opcode === 'load_constant' ? compileSpec('encoding[]') : null;
+    const expected = new Set(['op', ...operands.map(spec => spec.field), ...definitions.map(spec => spec.field), ...metadata]);
+    byOpcode.set(opcode, plan = {operands, definitions, metadata, literal, expected});
+  }
+  return plan;
+}
+
 function readField(instruction, spec, warn, read) {
-  const field = fieldName(spec);
+  const {field} = spec;
   const value = instruction[field];
-  if (value == null && spec.endsWith('?')) return;
-  const list = spec.includes('[');
-  if (Array.isArray(value) !== list || (spec.endsWith('[2]') && value.length !== 2)) {
+  if (value == null && spec.optional) return;
+  if (Array.isArray(value) !== spec.list || (spec.pair && value.length !== 2)) {
     warn('invalid_operand_shape', field, `invalid field shape in ${field}.`);
     return;
   }
-  if (list) value.forEach((entry, index) => read(entry, field, index));
+  if (spec.list) for (let index = 0; index < value.length; index++) read(value[index], field, index);
   else read(value, field);
+}
+
+/** An operand record; `element` is present only for list fields. */
+function operand(field, element, value, kind) {
+  return element === undefined ? {field, value, kind} : {field, element, value, kind};
+}
+
+// An upper bound on the UTF-8 bytes of a JSON value. JSON.stringify writes control characters and lone surrogates
+// as six-byte \u escapes, so a string unit costs at most 6 bytes; serialized text costs at most 3 bytes per unit.
+const sizeBound = value => typeof value === 'string' ? 6 * value.length + 8
+  : value === null || typeof value !== 'object' ? 32 : 3 * JSON.stringify(value).length + 8;
+
+/** Whether one instruction serializes to more than `maximum` UTF-8 bytes. Encodes only when the bound is too high. */
+function instructionTooLarge(instruction, maximum) {
+  let bound = 2;
+  for (const key in instruction) {
+    const value = instruction[key];
+    bound += 6 * key.length + 8;
+    if (Array.isArray(value)) for (const entry of value) bound += sizeBound(entry);
+    else bound += sizeBound(value);
+    if (bound > maximum) return encoder.encode(JSON.stringify(instruction)).length > maximum;
+  }
+  return false;
 }
 
 /**
@@ -84,12 +148,9 @@ function inspectInstruction(instruction, index, indexed, schema, diagnose) {
     return {index, opcode, raw: instruction, operands, definitions, known};
   }
 
-  const [operandSpecs, definitionSpecs, metadataSpecs] = schema.instructions[opcode];
-  const operandList = specs(operandSpecs);
-  const definitionList = indexed ? [] : specs(definitionSpecs);
-  const metadata = specs(metadataSpecs);
-  const expected = new Set(['op', ...operandList.map(fieldName), ...definitionList.map(fieldName), ...metadata]);
-  for (const field of Object.keys(instruction)) {
+  const plan = planFor(schema, opcode, indexed);
+  const {metadata, expected} = plan;
+  for (const field in instruction) {
     if (!expected.has(field)) warn('unknown_field', field, 'unrecognized instruction field.');
   }
   for (const field of metadata) {
@@ -103,25 +164,22 @@ function inspectInstruction(instruction, index, indexed, schema, diagnose) {
     }
   }
 
-  for (const spec of operandList) {
-    readField(instruction, spec, warn, (value, field, element) => {
-      const kind = indexed
-        ? (Number.isSafeInteger(value) && value >= 0 ? 'memory_index' : 'invalid')
-        : (isName(value) ? 'identifier' : typeof value === 'string' && isHex(value) ? 'constant' : 'invalid');
-      operands.push({field, ...(element === undefined ? {} : {element}), value: value ?? null, kind});
-      if (kind === 'invalid') warn('invalid_operand', field, `invalid operand in ${field}.`);
-    });
-  }
-  const literalField = opcode === 'load_imm' ? 'imm' : opcode === 'load_constant' ? 'encoding[]' : null;
-  if (literalField) {
-    readField(instruction, literalField, warn, (value, field, element) => {
+  const readOperand = (value, field, element) => {
+    const kind = indexed
+      ? (Number.isSafeInteger(value) && value >= 0 ? 'memory_index' : 'invalid')
+      : (isName(value) ? 'identifier' : typeof value === 'string' && isHex(value) ? 'constant' : 'invalid');
+    operands.push(operand(field, element, value ?? null, kind));
+    if (kind === 'invalid') warn('invalid_operand', field, `invalid operand in ${field}.`);
+  };
+  for (const spec of plan.operands) readField(instruction, spec, warn, readOperand);
+  if (plan.literal) {
+    readField(instruction, plan.literal, warn, (value, field, element) => {
       const valid = typeof value === 'string' && (indexed ? isLegacyHex(value) : isHex(value));
-      operands.push({field, ...(element === undefined ? {} : {element}),
-        value: value ?? null, kind: valid ? 'constant' : 'invalid'});
+      operands.push(operand(field, element, value ?? null, valid ? 'constant' : 'invalid'));
       if (!valid) warn('invalid_operand', field, `invalid constant in ${field}.`);
     });
   }
-  for (const spec of definitionList) {
+  for (const spec of plan.definitions) {
     readField(instruction, spec, warn, (name, field) => {
       if (isName(name)) definitions.push(name);
       else warn('invalid_definition', field, 'invalid output identifier.');
@@ -130,10 +188,15 @@ function inspectInstruction(instruction, index, indexed, schema, diagnose) {
   return {index, opcode, raw: instruction, operands, definitions, known};
 }
 
-/** Decode inspected data flow under the pinned structural rules. */
-export function parse(text, maxBytes = limits.artifactBytes) {
-  checkArtifactSize(text.length, maxBytes);
-  checkArtifactSize(encoder.encode(text).length, maxBytes);
+/**
+ * Decode inspected data flow under the pinned structural rules.
+ * @param {string} text
+ * @param {number | {maxBytes?: number, maxInstructions?: number}} [options] see limitsFor
+ */
+export function parse(text, options) {
+  const caps = limitsFor(options);
+  checkArtifactSize(text.length, caps.artifactBytes);
+  checkArtifactSize(encoder.encode(text).length, caps.artifactBytes);
   let raw;
   try { raw = JSON.parse(text); }
   catch { throw invalid('Invalid JSON. Choose a UTF-8 JSON .zkir artifact.'); }
@@ -156,12 +219,15 @@ export function parse(text, maxBytes = limits.artifactBytes) {
         !Array.isArray(raw.inputs) || (hasOutputSignature && !Array.isArray(raw.outputs)))) {
     throw invalid(`Invalid ZKIR ${version} circuit. Check its signature, instructions and commitment flag.`);
   }
-  if (raw.instructions.length > limits.instructions) throw exceeded('instruction count', limits.instructions);
-  const inputCount = indexed ? raw.num_inputs : raw.inputs.length;
-  if (inputCount > limits.signatureItems || (hasOutputSignature && raw.outputs.length > limits.signatureItems)) {
-    throw exceeded('signature item count', limits.signatureItems);
+  if (raw.instructions.length > caps.instructions) {
+    throw new ArtifactError('limit_exceeded', `Artifact has ${raw.instructions.length} instructions, above the instruction limit ` +
+      `(${caps.instructions}). Raise the instruction limit to open it.`);
   }
-  inspectJson(raw);
+  const inputCount = indexed ? raw.num_inputs : raw.inputs.length;
+  if (inputCount > caps.signatureItems || (hasOutputSignature && raw.outputs.length > caps.signatureItems)) {
+    throw exceeded('signature item count', caps.signatureItems);
+  }
+  inspectJson(raw, caps);
   const inputs = indexed
     ? Array.from({length: inputCount}, (_, index) => ({name: `input ${index}`}))
     : raw.inputs;
@@ -182,13 +248,16 @@ export function parse(text, maxBytes = limits.artifactBytes) {
     if (!record(instruction) || typeof instruction.op !== 'string' || !instruction.op.length) {
       throw invalid(`Instruction ${index} has no opcode.`);
     }
-    if (encoder.encode(JSON.stringify(instruction)).length > limits.instructionBytes) {
-      throw exceeded('serialized instruction size', limits.instructionBytes);
+    if (instructionTooLarge(instruction, caps.instructionBytes)) {
+      throw exceeded('serialized instruction size', caps.instructionBytes);
     }
-    const fieldEntries = Object.values(instruction).reduce(
-      (total, value) => total + (Array.isArray(value) ? value.length : 1), 0);
-    if (fieldEntries > limits.entriesPerInstruction) {
-      throw exceeded('entries per instruction', limits.entriesPerInstruction);
+    let fieldEntries = 0;
+    for (const key in instruction) {
+      const value = instruction[key];
+      fieldEntries += Array.isArray(value) ? value.length : 1;
+    }
+    if (fieldEntries > caps.entriesPerInstruction) {
+      throw exceeded('entries per instruction', caps.entriesPerInstruction);
     }
     return inspectInstruction(instruction, index, indexed, schema, diagnose);
   });
@@ -227,6 +296,7 @@ export function parse(text, maxBytes = limits.artifactBytes) {
     if (known && !instruction.decoded) instruction.skipReason = 'memory_indeterminate';
     if (!instruction.decoded) continue;
     decodedInstructions++;
+    const target = String(index);
     for (const operand of operands) {
       const {kind, value, field, element} = operand;
       if (kind === 'invalid' || kind === 'constant') continue;
@@ -245,9 +315,10 @@ export function parse(text, maxBytes = limits.artifactBytes) {
         continue;
       }
       operand.producer = producer;
-      edges.push({source: producer, target: String(index), label: indexed ? `${field}: [${value}]` : value,
-        field, ...(element === undefined ? {} : {element})});
-      if (edges.length > limits.edges) throw exceeded('dependency edge count', limits.edges);
+      const label = indexed ? `${field}: [${value}]` : value;
+      edges.push(element === undefined ? {source: producer, target, label, field}
+        : {source: producer, target, label, field, element});
+      if (edges.length > caps.edges) throw exceeded('dependency edge count', caps.edges);
     }
     if (indexed) {
       for (let i = 0; i < schema.instructions[opcode][1]; i++) {
@@ -267,7 +338,7 @@ export function parse(text, maxBytes = limits.artifactBytes) {
   const warnings = diagnostics.map(({instructionIndex, field, message}) =>
     `${instructionIndex === undefined ? '' : `Instruction ${instructionIndex}: `}${message}${field ? ` [${field}]` : ''}`);
   const {instructions: _, ...provenance} = schema;
-  return {data, edges, warnings, diagnostics, instructions, hasOutputSignature, decoder: {
+  return {data, raw, edges, warnings, diagnostics, instructions, hasOutputSignature, decoder: {
     ...provenance, status: diagnostics.length ? 'partial' : 'complete',
     decodedInstructions, totalInstructions: instructions.length,
   }};

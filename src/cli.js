@@ -5,7 +5,7 @@ import {sarifReport} from './sarif.js';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
-import {limits} from './parser.js';
+import {limits, maxInstructionLimit} from './parser.js';
 import {trace} from './trace.js';
 import {describeProvingSize, sizeProblem} from './keys.js';
 import {readProvingSize} from './keys-node.js';
@@ -31,6 +31,7 @@ Options
   --depth <n>                    trace depth (default 2)
   --limit <n>                    trace node limit (default 200)
   --max-bytes <n>                Largest artifact to read (default ${limits.artifactBytes})
+  --max-instructions <n>         Most instructions to analyze, up to ${maxInstructionLimit} (default ${limits.instructions})
 
 Exit codes: 0 success, 1 a --fail-on rule matched, 2 usage or input error.`;
 
@@ -38,11 +39,14 @@ export class UsageError extends Error {}
 
 export function parseArgs(argv) {
   const options = {json: false, markdown: false, failOn: [], direction: 'backward', depth: 2, limit: 200,
-    maxBytes: limits.artifactBytes};
+    maxBytes: limits.artifactBytes, maxInstructions: limits.instructions};
   const positional = [];
-  const integer = (name, value, minimum) => {
+  const integer = (name, value, minimum, maximum = Number.MAX_SAFE_INTEGER) => {
     const number = Number(value);
-    if (!Number.isInteger(number) || number < minimum) throw new UsageError(`${name} needs an integer of at least ${minimum}.`);
+    if (!Number.isInteger(number) || number < minimum || number > maximum) {
+      throw new UsageError(maximum === Number.MAX_SAFE_INTEGER ? `${name} needs an integer of at least ${minimum}.`
+        : `${name} needs an integer from ${minimum} to ${maximum}.`);
+    }
     return number;
   };
   for (let i = 0; i < argv.length; i++) {
@@ -61,6 +65,7 @@ export function parseArgs(argv) {
     } else if (arg === '--depth') options.depth = integer('--depth', value(), 1);
     else if (arg === '--limit') options.limit = integer('--limit', value(), 1);
     else if (arg === '--max-bytes') options.maxBytes = integer('--max-bytes', value(), 1024);
+    else if (arg === '--max-instructions') options.maxInstructions = integer('--max-instructions', value(), 1, maxInstructionLimit);
     else if (arg === '-h' || arg === '--help') options.help = true;
     else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
     else positional.push(arg);
@@ -68,10 +73,11 @@ export function parseArgs(argv) {
   return {command: positional[0], args: positional.slice(1), options};
 }
 
-export async function loadArtifact(file, {cwd = process.cwd(), maxBytes = limits.artifactBytes, version = '0.0.0'} = {}) {
+export async function loadArtifact(file, {cwd = process.cwd(), maxBytes = limits.artifactBytes,
+  maxInstructions = limits.instructions, version = '0.0.0'} = {}) {
   const absolute = path.resolve(cwd, file);
   const bytes = await readFile(absolute);
-  return analyzeArtifact(new Uint8Array(bytes), path.basename(absolute), version, maxBytes);
+  return analyzeArtifact(new Uint8Array(bytes), path.basename(absolute), version, {maxBytes, maxInstructions});
 }
 
 /** Evaluates --fail-on rules for diff. Returns the rules that matched, each with a reason. */
@@ -190,7 +196,7 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
     const load = async (file, reportUnmatched = true) => {
       if (!file) throw new UsageError(`${command} needs an artifact path.`);
       policy ??= readProjectConfig(cwd);
-      const [raw, config] = await Promise.all([loadArtifact(file, {cwd, maxBytes: options.maxBytes, version}), policy]);
+      const [raw, config] = await Promise.all([loadArtifact(file, {cwd, maxBytes: options.maxBytes, maxInstructions: options.maxInstructions, version}), policy]);
       const analysis = {...applyConfig(raw, config), provingSize: await readProvingSize(path.resolve(cwd, file))};
       for (const entry of reportUnmatched ? analysis.lint.unmatched ?? [] : []) {
         stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
@@ -241,6 +247,7 @@ export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version
     }
   } catch (error) {
     stderr.write(`cirsie: ${error.message}\n`);
+    if (error.code === 'limit_exceeded') stderr.write('Raise the limits with --max-bytes and --max-instructions.\n');
     if (error instanceof UsageError) stderr.write('Run cirsie --help for usage.\n');
     return 2;
   }

@@ -2,13 +2,58 @@ export const maxAlignmentCells = 2_000_000;
 
 // Object field order and formatting are incidental to the parsed instruction.
 // Array order and identifier spelling are preserved.
-export function canonicalJson(value) {
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-  if (value !== null && typeof value === 'object') {
-    return '{' + Object.keys(value).sort()
-      .map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+
+// The manual form: sorted keys at every level. It is the definition, and the fallback for integer-like keys.
+function canonicalText(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    let text = '[';
+    for (let index = 0; index < value.length; index++) text += (index ? ',' : '') + (canonicalText(value[index]) ?? '');
+    return text + ']';
   }
-  return JSON.stringify(value);
+  const keys = Object.keys(value).sort();
+  let text = '{';
+  for (let index = 0; index < keys.length; index++) {
+    text += (index ? ',' : '') + JSON.stringify(keys[index]) + ':' + canonicalText(value[keys[index]]);
+  }
+  return text + '}';
+}
+
+// Engines enumerate integer-like keys first in numeric order, whatever the insertion order.
+const integerKey = /^(?:0|[1-9]\d{0,9})$/;
+const unordered = Symbol('unordered');
+
+// A copy whose objects list their keys in sorted order, or `unordered` when the native serializer would differ.
+// Null-prototype objects keep a "__proto__" key as an ordinary property.
+function sortedCopy(value) {
+  if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return value;
+  // undefined, functions, symbols and bigints are not JSON; the manual form keeps their historical rendering.
+  if (typeof value !== 'object') return unordered;
+  if (Array.isArray(value)) {
+    const copy = new Array(value.length);
+    for (let index = 0; index < value.length; index++) {
+      const item = sortedCopy(value[index]);
+      if (item === unordered) return unordered;
+      copy[index] = item;
+    }
+    return copy;
+  }
+  const keys = Object.keys(value).sort();
+  const copy = Object.create(null);
+  for (const key of keys) {
+    if (integerKey.test(key) && Number(key) < 2 ** 32 - 1) return unordered;
+    const item = sortedCopy(value[key]);
+    if (item === unordered) return unordered;
+    copy[key] = item;
+  }
+  return copy;
+}
+
+/** JSON text with object keys sorted at every level. The native serializer does the work when key order allows it. */
+export function canonicalJson(value) {
+  if (value === undefined) return undefined;
+  const copy = sortedCopy(value);
+  return copy === unordered ? canonicalText(value) : JSON.stringify(copy);
 }
 
 // Exact longest common subsequence of a[i0..i1) and b[j0..j1). Deletions win ties.

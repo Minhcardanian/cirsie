@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {readFile} from 'node:fs/promises';
-import {parse, limits} from '../src/parser.js';
+import {parse, limits, limitsFor, maxInstructionLimit} from '../src/parser.js';
+import {canonicalJson} from '../src/compare.js';
 import {analyzeArtifact, analysisJson, compareArtifacts, comparisonMarkdown} from '../src/analysis.js';
 
 const circuit = {
@@ -54,6 +55,40 @@ test('labels malformed files, unsupported versions and oversize workloads', asyn
     {code: 'limit_exceeded'});
   assert.throws(() => parse('{"big": 1e400,' + JSON.stringify(circuit).slice(1)), {code: 'invalid_input'});
   await assert.rejects(analyzeArtifact(Uint8Array.of(255), 'bad.zkir', 'test'), {code: 'invalid_input'});
+});
+
+test('opens a circuit above the default instruction limit only when asked, scaling the edge and value caps', () => {
+  const count = limits.instructions + 5;
+  const instructions = Array.from({length: count}, (_, i) => ({op: 'add', a: i ? `%v${i - 1}` : '%x', b: '%x', output: `%v${i}`}));
+  const text = JSON.stringify({...circuit, version: {major: 3, minor: 1}, outputs: [], instructions});
+  assert.throws(() => parse(text), {code: 'limit_exceeded', message: /20005 instructions, above the instruction limit \(20000\)\. Raise the instruction limit/});
+  const result = parse(text, {maxBytes: 8 * 1024 * 1024, maxInstructions: count});
+  assert.equal(result.decoder.status, 'complete');
+  assert.equal(result.edges.length, 2 * count);
+  assert.equal(limitsFor(), limits);
+  assert.equal(limitsFor(limits.artifactBytes), limits);
+  assert.deepEqual(limitsFor({maxInstructions: 100_000}), {...limits, instructions: 100_000, edges: 300_000, jsonValues: 1_250_000});
+  assert.throws(() => limitsFor({maxInstructions: maxInstructionLimit + 1}), RangeError);
+  assert.throws(() => limitsFor({maxBytes: Number.NaN}), RangeError);
+});
+
+test('measures each instruction in UTF-8 bytes, including nested values', () => {
+  const sized = text => decode({...circuit, instructions: [{op: 'future', note: text}]});
+  // 400,000 two-byte characters are 800,000 bytes, under the 1 MiB limit; 600,000 are over it.
+  assert.doesNotThrow(() => sized('é'.repeat(400_000)));
+  assert.throws(() => sized('é'.repeat(600_000)), {code: 'limit_exceeded', message: /serialized instruction size/});
+  // JSON.stringify writes control characters and lone surrogates as six-byte \u escapes.
+  assert.throws(() => sized('\u0001'.repeat(200_000)), {code: 'limit_exceeded', message: /serialized instruction size/});
+  assert.throws(() => sized('\ud800'.repeat(200_000)), {code: 'limit_exceeded', message: /serialized instruction size/});
+  assert.throws(() => decode({...circuit, instructions: [{op: 'future', ['\u0001'.repeat(200_000)]: 1}]}),
+    {code: 'limit_exceeded', message: /serialized instruction size/});
+  const nested = {op: 'future', alignment: [{atom: 'x'.repeat(700_000)}, {atom: 'y'.repeat(400_000)}]};
+  assert.throws(() => decode({...circuit, instructions: [nested]}), {code: 'limit_exceeded', message: /serialized instruction size/});
+});
+
+test('canonical JSON sorts object keys and keeps array order and escaping', () => {
+  assert.equal(canonicalJson({b: [2, 1, {d: null, c: 'q"é'}], a: true, '\u2028': 0}),
+    '{"a":true,"b":[2,1,{"c":"q\\"é","d":null}],"\u2028":0}');
 });
 
 test('preserves unknown operations and identifies unresolved, ambiguous and forward references', () => {

@@ -84,6 +84,16 @@ test('locate maps instructions and inputs to line and character ranges', async (
     '{ "name": "%loose.2", "type": "Scalar<BLS12-381>" }');
 });
 
+test('locate handles escaped quotes, escaped keys, literals and every line ending', () => {
+  const text = '{"inputs":[{"name":"%a\\\\"}],\r\n"instruc\\u0074ions":[\r{"op":"x","s":"\\"]"},\n1, true ,null]}';
+  const {instructions, inputs} = locate(text);
+  const slice = ({start, end}) => text.split(/\r\n|\r|\n/)[start.line].slice(start.character, end.line === start.line ? end.character : undefined);
+  assert.deepEqual(inputs.map(slice), ['{"name":"%a\\\\"}']);
+  assert.deepEqual(instructions.map(slice), ['{"op":"x","s":"\\"]"}', '1', 'true', 'null']);
+  assert.deepEqual(instructions[0].start, {line: 2, character: 0});
+  assert.deepEqual(instructions[1].start, {line: 3, character: 0});
+});
+
 test('locate ignores brackets inside strings and nested instruction arrays', () => {
   const text = '{"inputs":[{"name":"%a]{"}],"instructions":[{"op":"impact","inputs":["0x01",{"x":[1]}]},\n{"op":"output"}]}';
   const {instructions, inputs} = locate(text);

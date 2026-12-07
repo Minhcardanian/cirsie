@@ -21,6 +21,18 @@ test('analyze prints a summary and the JSON export', async () => {
   assert.equal(JSON.parse(json.stdout).baseline.summary.instructions, 22);
 });
 
+test('--max-instructions raises or lowers the instruction limit within its range', async () => {
+  const refused = await run('analyze', 'public/examples/branching.zkir', '--max-instructions', '21');
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /22 instructions, above the instruction limit \(21\)\. Raise the instruction limit to open it\.\nRaise the limits with --max-bytes and --max-instructions\./);
+  assert.equal((await run('analyze', 'public/examples/branching.zkir', '--max-instructions', '22')).code, 0);
+  for (const value of ['0', '500001', 'many']) {
+    const usage = await run('analyze', 'public/examples/branching.zkir', '--max-instructions', value);
+    assert.equal(usage.code, 2);
+    assert.match(usage.stderr, /--max-instructions needs an integer from 1 to 500000/);
+  }
+});
+
 test('lint exits 1 only when a --fail-on severity is present', async () => {
   assert.equal((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir')).code, 0);
   assert.equal((await run('lint', 'tests/fixtures/synthetic-3.1-lint.zkir', '--fail-on', 'warning')).code, 1);

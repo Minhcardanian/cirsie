@@ -1,4 +1,4 @@
-import {ArtifactError, checkArtifactSize, limits, parse} from './parser.js';
+import {ArtifactError, checkArtifactSize, limitsFor, parse} from './parser.js';
 import {canonicalJson, compareInstructions} from './compare.js';
 import {lintAnalysis, newFindings} from './lint.js';
 import {describeSelector} from './config.js';
@@ -15,16 +15,22 @@ function histogram(instructions) {
 
 const hex = buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');
 
-export async function analyzeArtifact(bytes, name, toolVersion, maxBytes = limits.artifactBytes, crypto = globalThis.crypto) {
-  checkArtifactSize(bytes.byteLength, maxBytes);
+/**
+ * @param {Uint8Array} bytes
+ * @param {string} name
+ * @param {string} toolVersion
+ * @param {number | {maxBytes?: number, maxInstructions?: number}} [options] a byte limit, or both limits (see limitsFor)
+ */
+export async function analyzeArtifact(bytes, name, toolVersion, options, crypto = globalThis.crypto) {
+  checkArtifactSize(bytes.byteLength, limitsFor(options).artifactBytes);
   let text;
   try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
   catch { throw new ArtifactError('invalid_input', 'Invalid UTF-8. Save the artifact as UTF-8 JSON.'); }
-  const parsed = parse(text, maxBytes);
+  const {raw, ...parsed} = parse(text, options);
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   const sha256 = hex(hash);
-  // The parsed value is already valid JSON here; hashing its canonical form ignores whitespace and key order.
-  const contentSha256 = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(JSON.parse(text)))));
+  // Hashing the canonical form of the parsed value ignores whitespace and key order.
+  const contentSha256 = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(raw))));
   const {data, decoder} = parsed;
   return {
     ...parsed,

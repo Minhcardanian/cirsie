@@ -140,6 +140,21 @@ test('replacing the baseline clears the comparison with a visible notice', async
   assert.ok(host.infos.includes('Comparison cleared because the baseline was replaced.'));
 });
 
+test('the instruction limit setting refuses a larger circuit and opens it once raised', async () => {
+  await host.activate();
+  const branching = host.example('branching.zkir');
+  host.settings.maxInstructions = 10;
+  try {
+    await execute('zkirExplorer.openFile', branching);
+    assert.match(host.errors.at(-1), /22 instructions, above the instruction limit \(10\)\..*Raise zkirExplorer\.maxArtifactBytes and zkirExplorer\.maxInstructions/);
+    host.settings.maxInstructions = 22;
+    assert.equal(await execute('zkirExplorer.openFile', branching), true);
+    assert.match(host.root()[0].label, /^branching\.zkir/);
+  } finally {
+    host.settings.maxInstructions = 20_000;
+  }
+});
+
 test('a failed replacement keeps the previous baseline and comparison', async () => {
   await host.activate();
   await execute('zkirExplorer.examples');
