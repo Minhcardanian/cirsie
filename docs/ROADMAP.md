@@ -5,11 +5,11 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 | Milestone | Status | Acceptance evidence |
 | --- | --- | --- |
 | M1 · Lint corpus | Done | Real and seeded circuits compiled from source. Every circuit decodes completely, and findings match exact subjects. |
-| M2 · CI | Done | SARIF validated against the 2.1.0 schema, and the composite action exercised in GitHub Actions. |
+| M2 · CI | Done | SARIF validated against the 2.1.0 schema. The GitHub Action was removed on 2026-12-07. |
 | M3 · Accepted findings | Done | Scoped exceptions with reasons in the CLI, MCP and editor. Suppressions are kept in SARIF, and stale entries are reported. |
 | M4 · Compact source | Done | Approximate source jumps, kept separate from the exact ZKIR locations. |
 | M5 · Agent tools | Done | Content-aware MCP cache, version negotiation and an installed Claude Code plugin. |
-| M6 · Schema changes | Done | A weekly comparison with upstream opens an issue on drift. |
+| M6 · Schema changes | Done | A comparison with upstream reports drift. It runs on demand since 2026-12-07. |
 | M7 · Daily use and release | Done | Graph navigation, explanations and benchmarks. Both themes and widths checked, and 0.5.0 packages prepared. |
 | M8 · Scale | Done | 1,152 public artifacts decoded, and a 732-instruction circuit added to the corpus and benchmarked. |
 | M9 · Circuit size | Done | k read from verifier keys and cross-checked against `zkir-v3`. |
@@ -59,3 +59,7 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 - A cvc5 1.4.2 encoding over the BLS12-381 scalar field timed out on 16- and 32-bit decompositions, which real contracts use widely. Its finite-field build is GPL-licensed.
 - At the ZKIR level the property says nothing new. Each result is determined by its operands, and inputs and witnesses are free by design. Under-constraint bugs that matter sit in the halo2 gadgets below ZKIR.
 - Possible later: a short-timeout check of whether any arithmetic constraint restricts one flagged witness. [Picus](https://github.com/Veridise/Picus) · [cvc5](https://github.com/cvc5/cvc5/releases/tag/cvc5-1.4.2)
+
+**2026-12-07 · GitHub Actions removed.**
+- The owner removed `action.yml` and both workflows, the circuit review and the weekly upstream-schema watcher.
+- CI gating is now `cirsie diff --fail-on` in any pipeline, and the schema watcher runs on demand with `node scripts/watch-upstream-schema.mjs`.

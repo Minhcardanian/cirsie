@@ -2,7 +2,7 @@
 
 ![Cirsie logo](extension/logo.png)
 
-Cirsie inspects and compares Midnight circuit artifacts locally: in VS Code, a terminal, CI or an AI agent.
+Cirsie inspects and compares Midnight circuit artifacts locally: in VS Code, a terminal or an AI agent.
 
 **ZKIR** (zero-knowledge intermediate representation) is what the Compact compiler emits for each circuit: `contract.compact → compact compile → build/zkir/<circuit>.zkir`. Cirsie decodes ZKIR 2.0, 3.0, 3.1 and 3.2 and shows how values flow between instructions. [ZKIR reference](https://github.com/midnightntwrk/midnight-zkir#readme)
 
@@ -122,36 +122,7 @@ Every command takes `--json`. `lint` and `diff` also take `--sarif`, and `diff` 
 | `instructions:+<n>` or `+<n>%` | The instruction count grew by more than the limit |
 | `k` | k rose, or either build has no current key |
 
-SARIF 2.1.0 uses the lint codes as rule IDs, with paths relative to the working directory.
-
-### GitHub Action
-
-For a repository that commits its artifacts, compare the pull request with its base:
-
-```yaml
-on: pull_request
-permissions: {contents: read}
-jobs:
-  review:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: {fetch-depth: 0, persist-credentials: false}
-      - id: baseline
-        env: {BASE_SHA: '${{ github.event.pull_request.base.sha }}'}
-        run: |
-          dir=$(mktemp -d .cirsie-baseline-XXXXXXXX)
-          git show "$BASE_SHA:artifacts/update.zkir" > "$dir/update.zkir"
-          echo "path=$dir/update.zkir" >> "$GITHUB_OUTPUT"
-      - uses: Minhcardanian/cirsie@<reviewed-commit>
-        with:
-          baseline: ${{ steps.baseline.outputs.path }}
-          candidate: artifacts/update.zkir
-          fail-on: lint,instructions:+5%
-          upload-code-scanning: 'false'
-```
-
-The action writes the Markdown report to the job summary and uploads the Markdown and SARIF reports as a workflow artifact, even when a rule fails. Give each comparison its own `report-name`. For code scanning, grant `security-events: write` and set `upload-code-scanning: 'true'`.
+SARIF 2.1.0 uses the lint codes as rule IDs, with paths relative to the working directory. In CI, run `cirsie diff` on the two builds and let the exit code fail the job.
 
 ## Agents (MCP and Claude Code)
 
@@ -184,7 +155,7 @@ With the plugin, run `/cirsie:cirsie-review` and give it the paths of the two ar
 | 3.1 | 47 | `446c7fecc6` |
 | 3.2 | 47 | `7a51b3385b` |
 
-`tests/fixtures/schema-reference.json` pins every layout, and `npm test` fails if the decoder drifts from it. A weekly workflow compares the pins with upstream and opens an issue when they differ. Unknown future versions are refused. In 2.0, rows after an unknown opcode stay raw, because their memory layout is unknown. [Fixture provenance](tests/fixtures/UPSTREAM.md)
+`tests/fixtures/schema-reference.json` pins every layout, and `npm test` fails if the decoder drifts from it. `node scripts/watch-upstream-schema.mjs <main|zkir-v3>` compares the pins with upstream. Unknown future versions are refused. In 2.0, rows after an unknown opcode stay raw, because their memory layout is unknown. [Fixture provenance](tests/fixtures/UPSTREAM.md)
 
 **Comparison.** Besides instructions, a comparison checks the version, the input signature (only the input count in 2.0), the output types and the commitment flag. It also reports whether the two files are byte-identical, differ only in formatting, or differ in content. Instructions are matched by exact content, so a renamed identifier shows as a removal plus an addition. Large circuits are aligned on anchors within a budget of 2,000,000 cells. Past that budget, the report is marked approximate.
 
