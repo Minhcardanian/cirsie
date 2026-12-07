@@ -71,15 +71,15 @@ A *sink* binds values into the proof: a constraint, an assertion, an `impact` or
 
 Findings are review candidates, not confirmed bugs. Lint follows data flow, not arithmetic, so a value that reaches a sink through a hash or selector counts as constrained. Lint is skipped when an artifact decodes only partly. A comparison lists the findings that are new in the candidate.
 
-**Accuracy.** The corpus compiles Midnight's official examples, two OpenZeppelin contracts and seven seeded cases with Compact 0.37.0: 42 circuits, the largest of 732 instructions. Every circuit must decode completely, and each finding must match its expected rule and subject exactly.
+**Accuracy.** The corpus compiles Midnight's official examples and NFT contracts, three OpenZeppelin contracts and seven seeded cases with Compact 0.37.0: 78 circuits, the largest of 732 instructions. Every circuit must decode completely, and each finding must match its expected rule and subject exactly.
 
 | Corpus | Circuits | Expected | Matched | Unexpected | Missed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Midnight examples and Counter template | 20 | 2 | 2 | 0 | 0 |
-| OpenZeppelin token issuer and ECDSA multisig | 15 | 0 | 0 | 0 | 0 |
+| Midnight examples, Counter template and NFT contracts | 42 | 2 | 2 | 0 | 0 |
+| OpenZeppelin token issuer, ECDSA multisig and confidential token | 29 | 2 | 2 | 0 | 0 |
 | Seeded arithmetic cases | 7 | 7 | 7 | 0 | 0 |
 
-The two upstream notes are in voting's `cast`. It hashes `voterKey(sk)` only to pass it to a witness, which matches the source. These figures cover these cases only. The compiler can erase source expressions. Reproduce them with `node scripts/corpus.mjs --require-compiler`, and set `CIRSIE_COMPACT` to try another release. [Sources and licences](tests/corpus/upstream/README.md)
+Two upstream notes are in voting's `cast`, which hashes `voterKey(sk)` only to pass it to a witness. The other two are in the confidential token's `balanceOf` and `pendingOf`: for `if (!member(account))` the compiler computes the negation but branches on the original bit, so the negation is never read. Both match the compiled code. These figures cover these cases only. The compiler can erase source expressions. Reproduce them with `node scripts/corpus.mjs --require-compiler`, and set `CIRSIE_COMPACT` to try another release. [Sources and licences](tests/corpus/upstream/README.md)
 
 ### Accept a reviewed finding
 
@@ -98,8 +98,8 @@ A compile without `--skip-zk` writes `build/keys/<circuit>.verifier`. Cirsie rea
 - k is read, never estimated. Size depends on lookup tables and gadgets, not on opcode counts.
 - Cirsie gives no time or memory figures. Midnight publishes [measured figures by k](https://docs.midnight.network/guides/local-proving).
 - A key older than its artifact is flagged and never compared.
-- Only the `midnight:verifier-key[v7]` layout is accepted, and its two copies of k must agree.
-- `node scripts/check-keys.mjs` checks that k matches the toolchain's own `zkir-v3 mock-compile`.
+- Two layouts are accepted: `v7` from Compact 0.36 and later, whose two copies of k must agree, and `v6` from Compact 0.30 and 0.31. Any other layout is reported as unreadable.
+- `node scripts/check-keys.mjs` checks that k matches the toolchain's own `zkir-v3` (v7) or `zkir` (v6, when Compact 0.31.0 is installed) `mock-compile`.
 
 ## CLI
 
@@ -111,7 +111,7 @@ cirsie diff old/update.zkir new/update.zkir --fail-on opcode:ec_mul,instructions
 cirsie trace build/zkir/update.zkir '#12' --direction backward --depth 3
 ```
 
-Every command takes `--json`. `lint` and `diff` also take `--sarif`, and `diff` takes `--markdown`. Exit codes are 0 for success, 1 when a `--fail-on` rule matches and 2 for usage or input errors.
+Every command takes `--json`, `--max-bytes` and `--max-instructions`. `lint` and `diff` also take `--sarif`, and `diff` takes `--markdown`. Exit codes are 0 for success, 1 when a `--fail-on` rule matches and 2 for usage or input errors.
 
 | `diff --fail-on` rule | Fails when |
 | --- | --- |
@@ -161,9 +161,18 @@ With the plugin, run `/cirsie:cirsie-review` and give it the paths of the two ar
 
 **JSON export.** `schema_version` 1 is stable. New fields are only added: `contentSha256`, `lint`, `provingSize` and the `comparison.*` fields `metadata`, `provenance`, `fieldsMatch`, `lint.newFindings` and `provingSize`.
 
-**Limits.** Files are capped at 4 MiB (`zkirExplorer.maxArtifactBytes`), 20,000 instructions and 60,000 edges. A single instruction can have 65,536 operands and 1 MiB of JSON.
+**Limits.** By default Cirsie reads files up to 4 MiB with up to 20,000 instructions. A single instruction can have 65,536 operands and 1 MiB of JSON. To open a larger circuit, raise both limits: `--max-bytes` and `--max-instructions` (up to 500,000) in the CLI, or `zkirExplorer.maxArtifactBytes` and `zkirExplorer.maxInstructions` (up to 100,000) in VS Code. The edge and JSON value caps grow with the instruction limit. Large circuits average about 100 bytes per instruction. The editor ceiling is lower because it sends the whole graph to its view, which is 42 MB at 100,000 instructions; use the CLI beyond that.
 
-**Performance.** On a Ryzen 7 5800H with Node 22 and Chromium 149, OpenZeppelin's `burn` (732 instructions, 971 edges) shows these medians: analysis 35.6 ms, comparison 9.8 ms, first graph frame 108.7 ms (1200 × 900) and 62.8 ms (375 × 800). Selection p95 is about 17 ms at both sizes. A 2,020-instruction test circuit analyses in 120.6 ms. All 1,152 artifacts compiled from 217 public contracts decoded completely. Reproduce with `node scripts/benchmark.mjs --artifact build/zkir/burn.zkir --chrome /path/to/chromium`.
+**Performance.** On a Ryzen 7 5800H with Node 22 and Chromium 149 (medians of three runs; selection p95 is about 17 ms in every case):
+
+| Circuit | Instructions | Analysis | Editor worker | First graph frame (1200 × 900) |
+| --- | ---: | ---: | ---: | ---: |
+| OpenZeppelin `burn` | 732 | 18.3 ms | 110 ms | 80 ms |
+| Midnight Passport `verify_webauthn_profiled` | 9,365 | 146 ms | 414 ms | 113 ms |
+| First 100,000 instructions of Passport's variable WebAuthn probe | 100,000 | 875 ms | 3.0 s | 474 ms |
+| The whole probe, CLI only | 407,311 | 5.5 s, 0.84 GB | | |
+
+All 1,152 artifacts compiled from 217 public contracts decoded completely. Reproduce with `node scripts/benchmark.mjs --artifact build/zkir/burn.zkir --chrome /path/to/chromium`, adding `--max-bytes` and `--max-instructions` for large circuits.
 
 **Browser preview.** `npm run dev` serves the same analyzer at `http://127.0.0.1:5173`. Files stay in the browser.
 

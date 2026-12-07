@@ -6,5 +6,8 @@
   {"source": "private-party.compact", "circuits": ["checkIn", "claimFees", "closeEntry", "rsvp", "startParty"]},
   {"source": "voting.compact", "circuits": {"addAdminKey": [], "cast": [{"code": "no_effect", "instructionIndex": 43}, {"code": "unused_result", "instructionIndex": 44}], "closeEarly": [], "count": [], "enrol": [], "open": []}},
   {"source": "openzeppelin/multisig/examples/NativeShieldedTokenIssuerExample.compact", "circuits": ["burn", "burnFromSelf", "decimals", "getNonce", "getSignerCount", "getThreshold", "isSigner", "mint", "mintToSelf", "name", "symbol", "tokenColor"]},
-  {"source": "openzeppelin/multisig/test/mocks/MockSecp256k1EcdsaMultisig3To3.compact", "circuits": ["assertApprovals", "getSignerCount", "getThreshold"]}
+  {"source": "openzeppelin/multisig/test/mocks/MockSecp256k1EcdsaMultisig3To3.compact", "circuits": ["assertApprovals", "getSignerCount", "getThreshold"]},
+  {"source": "nft/nft/nft.compact", "circuits": ["approve", "balanceOf", "burnAdmin", "getApproved", "isApprovedForAll", "mintAdmin", "ownerOf", "rotateAdmin", "setApprovalForAll", "transfer", "transferFrom"]},
+  {"source": "nft/nft-zk/nft-zk.compact", "circuits": ["approve", "balanceOf", "burnAdmin", "getApproved", "isApprovedForAll", "mintAdmin", "ownerOf", "rotateAdmin", "setApprovalForAll", "transfer", "transferFrom"]},
+  {"source": "openzeppelin/token/test/mocks/MockConfidentialFungibleToken.compact", "circuits": {"_burn": [], "_burnFrom": [], "_mint": [], "_move": [], "allowance": [], "approve": [], "balanceOf": [{"code": "unused_result", "instructionIndex": 13}], "clearMemos": [], "isRegistered": [], "pendingOf": [{"code": "unused_result", "instructionIndex": 13}], "registerWithKey": [], "sweep": [], "transfer": [], "transferFrom": []}}
 ]

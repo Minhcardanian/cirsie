@@ -23,6 +23,28 @@ test('reads k and the public-input count from a Midnight verifier key', () => {
   assert.deepEqual(readVerifierKey(header(6)), {k: 6, publicInputs: 100, format: 'v7'});
 });
 
+// Real v6 headers (midnight-zk-stdlib 1.x): Compact 0.31.0 bboard `post` (k = 13) and Battleship `acceptGame`
+// (k = 14), and Compact 0.30.0 Counter `increment` (k = 5). Each k matches that toolchain's `zkir mock-compile`.
+const v6 = {
+  post: '6d69646e696768743a76657269666965722d6b65795b76365d3aad20010000000001010000000000000000010838000000030d22000000a336f909ba3d7f8501',
+  acceptGame: '6d69646e696768743a76657269666965722d6b65795b76365d3aad20010000000001010000000000000000010853000000030e22000000ac38ced9b7935a621c',
+  increment: '6d69646e696768743a76657269666965722d6b65795b76365d3aad14010000000001000000000000000000010809000000030513000000a2a95d863767e97e00',
+};
+
+test('reads the v6 layout written by Compact 0.30 and 0.31', () => {
+  const read = hex => readVerifierKey(Buffer.from(hex, 'hex'));
+  assert.deepEqual(read(v6.post), {k: 13, publicInputs: 56, format: 'v6'});
+  assert.deepEqual(read(v6.acceptGame), {k: 14, publicInputs: 83, format: 'v6'});
+  assert.deepEqual(read(v6.increment), {k: 5, publicInputs: 9, format: 'v6'});
+  const wrongLibrary = Buffer.from(v6.post, 'hex');
+  wrongLibrary[28] = 2;
+  assert.deepEqual(readVerifierKey(wrongLibrary), {reason: 'unexpected standard library version'});
+  assert.deepEqual(readVerifierKey(Buffer.from(v6.post, 'hex').subarray(0, 50)), {reason: 'verifier key is truncated'});
+  // A v7 body under a v6 tag has the wrong library version, so the two layouts cannot be confused.
+  assert.deepEqual(readVerifierKey(Buffer.concat([Buffer.from('midnight:verifier-key[v6]:'), rsvpHeader.subarray(26)])),
+    {reason: 'unexpected standard library version'});
+});
+
 test('refuses keys it cannot read exactly instead of guessing', () => {
   const disagree = header(13);
   disagree[52] = 14;

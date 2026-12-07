@@ -1,12 +1,12 @@
 // Circuit size from the verifier key that `compact compile` writes beside a circuit (without --skip-zk).
 // The key records the halo2 size parameter k chosen during key generation, so this reads a fact rather
-// than estimating one. Layout, from midnight-zk-stdlib 2.4.0 MidnightVK::write and midnight-proofs 0.8.2:
-//   0   "midnight:verifier-key[v7]:"   26-byte tag
-//   28  u32 LE 2                       ZKSTD_VERSION
-//   46  u8 k                           stdlib copy of k
-//   47  u32 LE                         number of public inputs
-//   51  u8 3                           halo2 verifying-key version
-//   52  u8 k                           halo2 copy of k, which must match byte 46
+// than estimating one. Both layouts start with the tag, a 2-byte length (ignored), the standard-library
+// version as a u32 at byte 28 and a fixed-size architecture record, then the stdlib fields and the halo2 key.
+//
+// v7, Compact 0.36 and later (midnight-zk-stdlib 2.4.0 MidnightVK::write, midnight-proofs 0.8.2):
+//   46 u8 k (stdlib copy) · 47 u32 LE public inputs · 51 u8 halo2 version 3 · 52 u8 k (halo2 copy, must match)
+// v6, Compact 0.30 and 0.31 (midnight-zk-stdlib 1.x, 12-byte architecture, then max_bit_len at 44):
+//   45 u32 LE public inputs · 49 u8 halo2 version 3 · 50 u8 k (the only copy)
 
 /**
  * @typedef {{status: 'read', k: number, publicInputs: number, format: string, keyBytes: number,
@@ -15,9 +15,12 @@
  *   | {status: 'unreadable', reason: string, source: string}} ProvingSize
  */
 
-export const verifierFormats = ['v7'];
+const layouts = {
+  v7: {stdlibVersion: 2, stdlibK: 46, publicInputs: 47, halo2Version: 51, halo2K: 52},
+  v6: {stdlibVersion: 1, publicInputs: 45, halo2Version: 49, halo2K: 50},
+};
+export const verifierFormats = Object.keys(layouts);
 const tag = 'midnight:verifier-key[';
-const layout = {stdlibVersion: 28, k: 46, publicInputs: 47, halo2Version: 51, halo2K: 52};
 
 /**
  * Reads k and the public-input count from verifier key bytes.
@@ -29,13 +32,14 @@ export function readVerifierKey(bytes) {
   if (!header.startsWith(tag)) return {reason: 'not a Midnight verifier key'};
   const format = /^\[(v\d{1,3})\]:/.exec(header.slice(tag.length - 1))?.[1];
   if (!format) return {reason: 'unrecognized verifier key header'};
-  if (!verifierFormats.includes(format)) return {reason: `verifier key format ${format} is not supported`};
+  if (!Object.hasOwn(layouts, format)) return {reason: `verifier key format ${format} is not supported`};
+  const layout = layouts[format];
   if (bytes.length <= layout.halo2K) return {reason: 'verifier key is truncated'};
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(layout.stdlibVersion, true) !== 2) return {reason: 'unexpected standard library version'};
+  if (view.getUint32(28, true) !== layout.stdlibVersion) return {reason: 'unexpected standard library version'};
   if (bytes[layout.halo2Version] !== 3) return {reason: 'unexpected halo2 key version'};
-  const k = bytes[layout.k];
-  if (k !== bytes[layout.halo2K]) return {reason: 'the two copies of k disagree'};
+  const k = bytes[layout.halo2K];
+  if (layout.stdlibK !== undefined && k !== bytes[layout.stdlibK]) return {reason: 'the two copies of k disagree'};
   if (k < 1 || k > 32) return {reason: `k = ${k} is outside the valid range`};
   return {k, publicInputs: view.getUint32(layout.publicInputs, true), format};
 }

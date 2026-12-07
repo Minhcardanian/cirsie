@@ -12,8 +12,9 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 | M6 · Schema changes | Done | A comparison with upstream reports drift. It runs on demand since 2026-12-07. |
 | M7 · Daily use and release | Done | Graph navigation, explanations and benchmarks. Both themes and widths checked, and 0.5.0 packages prepared. |
 | M8 · Scale | Done | 1,152 public artifacts decoded, and a 732-instruction circuit added to the corpus and benchmarked. |
-| M9 · Circuit size | Done | k read from verifier keys and cross-checked against `zkir-v3`. |
+| M9 · Circuit size | Done | k read from v6 and v7 verifier keys and cross-checked against each toolchain's ZKIR tool. |
 | M10 · Formal uniqueness | Declined | See 2026-12-06. |
+| M11 · Large circuits | Done | Opt-in limits up to 500,000 instructions (CLI) and 100,000 (editor), measured on real circuits. |
 
 ## Log
 
@@ -63,3 +64,10 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 **2026-12-07 · GitHub Actions removed.**
 - The owner removed `action.yml` and both workflows, the circuit review and the weekly upstream-schema watcher.
 - CI gating is now `cirsie diff --fail-on` in any pipeline, and the schema watcher runs on demand with `node scripts/watch-upstream-schema.mjs`.
+
+**2026-12-07 · Application survey and large circuits.**
+- 39 contracts from 10 Midnight application repositories compiled to 270 artifacts. All 266 within the limits decoded completely. The only findings were 2 compiler-dead-code notes in OpenZeppelin's confidential token. The Midnight infrastructure repositories surveyed contain no Compact.
+- Passport's variable WebAuthn probes have about 400,000 instructions. Opt-in limits now open them. A profile showed per-instruction schema parsing, JSON encoding for size checks, a second `JSON.parse` for hashing and per-character regexes in `locate`. Fixing these cut analysis from 9.3 s to 5.5 s (interleaved medians of five runs) with byte-identical output on 280 artifacts.
+- The editor sends the whole graph to its view. At 200,000 instructions that message is 86 MB and headless Chromium failed, so the editor ceiling is 100,000.
+- v6 verifier keys (midnight-zk-stdlib 1.x, Compact 0.30 and 0.31) store k once, at byte 50, after a fixed 12-byte architecture. All 16 sampled keys agreed with `zkir mock-compile`. [stdlib 1.3.0 writer](https://github.com/midnightntwrk/midnight-zk/blob/369fa9d0553280daee9016b86004caea80ee6259/zk_stdlib/src/lib.rs#L1322-L1330)
+- The corpus gained Midnight's NFT contracts (Apache-2.0) and OpenZeppelin's confidential token. Midnight DID does not compile with 0.37.0, and Kitties is GPL-3.0, so both stay out.
