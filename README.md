@@ -205,4 +205,4 @@ npm run validate:watch         # fast checks on save
 npm run test:vscode [-- 1.85.0]  # packaged VSIX in an isolated profile (needs a display; WSLg works)
 ```
 
-`npm pack ./packages/cli` builds the standalone CLI. `npm run package:release -- --out <dir> --graph <png> --comparison <png>` stages the VSIX, CLI and listing. Publishing requires the owner's approval. Licensed under Apache-2.0. See [CHANGELOG](CHANGELOG.md) and [ROADMAP](docs/ROADMAP.md).
+`npm pack ./packages/cli` builds the standalone CLI. `npm run package:release -- --out <dir> --graph <png> --comparison <png>` stages the VSIX, CLI and listing. Publishing requires the owner's approval. Licensed under Apache-2.0. See [CHANGELOG](CHANGELOG.md), [ROADMAP](docs/ROADMAP.md) and [POLICY](POLICY.md) for contribution rules.
