@@ -4,7 +4,7 @@ import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {parseConfig} from '../src/config.js';
-import {runCli} from '../src/cli.js';
+import {cli} from './support/cli.mjs';
 import {createToolRunner} from '../src/mcp.js';
 
 test('config rejects ambiguous typos and malformed entries', () => {
@@ -25,27 +25,23 @@ test('one reasoned policy controls CLI, MCP, SARIF and the export while preservi
     entries[2].instruction = 0;
     entries.push({code: 'unused_input', input: '%absent', reason: 'Former parameter'});
     await writeFile(path.join(cwd, '.cirsie.json'), '\ufeff' + JSON.stringify({ignore: entries}));
-    const cli = async (...args) => {
-      let out = '', err = '';
-      const code = await runCli(args, {cwd, stdout: {write: s => out += s}, stderr: {write: s => err += s}});
-      return {out, err, code};
-    };
-    const diff = await cli('diff','clean.zkir','noisy.zkir','--fail-on','lint','--sarif');
-    assert.equal(diff.code, 0, diff.err);
-    assert.match(diff.err, /noisy.zkir.*no match|no match.*noisy.zkir/i);
-    const run = JSON.parse(diff.out).runs[0];
+    const call = (...args) => cli(args, {cwd});
+    const diff = await call('diff','clean.zkir','noisy.zkir','--fail-on','lint','--sarif');
+    assert.equal(diff.code, 0, diff.stderr);
+    assert.match(diff.stderr, /noisy.zkir.*no match|no match.*noisy.zkir/i);
+    const run = JSON.parse(diff.stdout).runs[0];
     assert.ok(run.invocations[0].toolExecutionNotifications.some(n => n.message.text.includes('%absent')));
-    assert.match((await cli('diff', 'clean.zkir', 'noisy.zkir', '--markdown')).out, /noisy.*%absent/);
+    assert.match((await call('diff', 'clean.zkir', 'noisy.zkir', '--markdown')).stdout, /noisy.*%absent/);
     assert.equal(run.results.length, 5);
     assert.ok(run.results.every(r => r.baselineState === 'new' && r.suppressions[0].kind === 'external' &&
       r.suppressions[0].status === 'accepted' && r.suppressions[0].justification === 'Independently measured'));
-    const evidence = JSON.parse((await cli('diff','clean.zkir','noisy.zkir','--json')).out);
+    const evidence = JSON.parse((await call('diff','clean.zkir','noisy.zkir','--json')).stdout);
     assert.equal(evidence.schema_version, 1);
     assert.equal(evidence.candidate.lint.findings.length, 5);
     assert.equal(evidence.candidate.lint.activeFindings.length, 0);
     assert.equal(evidence.comparison.lint.newFindings.length, 5);
     assert.deepEqual(evidence.comparison.lint.newActiveFindings, []);
-    assert.equal((await cli('lint','noisy.zkir','--fail-on','warning')).code, 0);
+    assert.equal((await call('lint','noisy.zkir','--fail-on','warning')).code, 0);
     const mcp = createToolRunner({cwd});
     const compared = await mcp('compare_zkir', {baseline: 'clean.zkir', candidate: 'noisy.zkir', limit: 0});
     assert.equal(compared.unmatchedCount.candidate, 1);
@@ -57,8 +53,8 @@ test('one reasoned policy controls CLI, MCP, SARIF and the export while preservi
     const data = JSON.parse(await readFile(path.join(cwd, 'noisy.zkir'), 'utf8'));
     data.instructions.unshift({op: 'assert', cond: '0x01'});
     await writeFile(path.join(cwd, 'moved.zkir'), JSON.stringify(data));
-    assert.equal((await cli('diff','noisy.zkir','moved.zkir','--fail-on','lint')).code, 1);
+    assert.equal((await call('diff','noisy.zkir','moved.zkir','--fail-on','lint')).code, 1);
     await writeFile(path.join(cwd, '.cirsie.json'), '{bad json');
-    assert.equal((await cli('lint','noisy.zkir','--fail-on','warning')).code, 2);
+    assert.equal((await call('lint','noisy.zkir','--fail-on','warning')).code, 2);
   } finally { await rm(cwd, {recursive:true, force:true}); }
 });

@@ -1,6 +1,6 @@
 # Project policy
 
-These rules cover documentation, code comments, code style and commits in this repository. They apply to people and AI agents alike. The rules describe the codebase as it is today. If a rule and the code disagree, fix one of them in the same change.
+These rules apply to people and AI agents alike. If a rule and the code disagree, fix one of them in the same change.
 
 ## 1. Where each fact lives
 
@@ -19,7 +19,7 @@ Every fact has one home. Other files link to that home instead of repeating it.
 | Agent review workflow | `skills/cirsie-review/SKILL.md` |
 | Rules for working in this repository | `POLICY.md` (this file) |
 
-- **Links go one way.** A summary links to its details, and the details never link back. The README links to the roadmap, and the roadmap links to sources and runs. Before adding a link, check whether the target already links to your file.
+- **Links go one way.** A summary links to its details, and the details never link back. The README links to the roadmap, and the roadmap links to sources and runs.
 - **Current behavior goes in the README. History goes in the roadmap.** The README never says what a feature used to do. The roadmap never documents how to use a feature.
 - **Data over prose.** When a fact lives in a data file such as `cases.json` or `schema-reference.json`, the prose quotes the result and links to that file. Never keep a second hand-written copy of the data.
 
@@ -40,21 +40,19 @@ Every fact has one home. Other files link to that home instead of repeating it.
 
 **Shape and size**
 - Lead with the task the reader came to do. Background comes after it, briefly.
-- Use a table for three or more parallel items with the same fields. Use a list for steps. Use prose for reasoning.
+- Use a table for three or more parallel items, a list for steps and prose for reasoning.
 - Put a link at the end of the paragraph it supports, in the form `[Short name](url)`.
 - Keep `README.md` under 2,500 words, every other doc under 200 lines and `docs/MARKETPLACE.md` under one screen. Split or cut before going over.
 - Write each `CHANGELOG.md` entry as one user-facing sentence that starts with a verb. Leave out internal refactors.
 - Give each `docs/ROADMAP.md` log entry a date and a title. Keep the decision and its evidence, and cut the narration of how the work went.
-- Commit no screenshots, generated reports or agent notes. Release images belong to the GitHub release (see `vsce.baseImagesUrl`).
 
 ## 3. Code comments
 
-- **Explain why, not what.** A comment covers an invariant, a reason, a trade-off or an external fact the code relies on. If the code already says it, delete the comment.
+- **Explain why, not what.** A comment covers an invariant, a reason, a trade-off or an external fact the code relies on. If the code already says it, delete the comment. Most functions need none.
 - **Cite external facts.** When code relies on an upstream format or behavior, name the source and version in the comment, for example the verifier key layout in `src/keys.js`.
 - **Module header.** A module with a non-obvious contract opens with 1 to 4 lines on what it does and what it deliberately does not do. See `src/lint.js`.
-- **JSDoc for shared shapes.** Use `@typedef` for objects that cross module boundaries, and `@returns` on exported functions whose result is not obvious. `tsc` checks `src/`, so the types must stay accurate.
-- **One-line `/** ... */` doc comments** on exported helpers whose name does not say enough.
-- **Write full sentences**, under 120 columns, with the same style as the documentation (no em dashes).
+- **JSDoc for shared shapes.** Use `@typedef` for objects that cross module boundaries, and a one-line `/** ... */` on an exported function whose name does not say enough. Keep the types accurate; `main.tsx` relies on them.
+- Write comments as full sentences under 120 columns, in the documentation's style.
 - Commit no commented-out code and no `TODO` or `FIXME`. Record future work in `docs/ROADMAP.md`.
 - **A test comment** says what real situation the test protects against, for example "A key left over from an older build must not pass the gate".
 - **When the code changes, update or delete its comments in the same change.** A wrong comment is worse than none.
@@ -73,7 +71,8 @@ Every fact has one home. Other files link to that home instead of repeating it.
 - Indent with 2 spaces. Use single quotes, semicolons, and no spaces inside braces (`{a, b}`).
 - Keep new lines under about 140 characters. Do not reflow existing code just for length.
 - Prefer `const`, arrow functions for small helpers, early returns, and `??` or `?.` over nested conditions.
-- Prefer small pure functions that take data and return data. Keep I/O at the edges (`cli.js`, `mcp.js`, `extension.cjs`, `*-node.js`).
+- **Functional core, imperative shell.** Logic is pure functions from data to data; local mutation inside one is fine. I/O lives in thin shells: `runCli` (each command returns an `Outcome` to print), `mcp.js`, `*-node.js` and the extension's `activate`. A file reader gathers facts and hands them to one pure function in the core, as `readProvingSize` does with `provingSizeFrom`, so every surface gives the same answer. Shared data has one helper, such as `connections(edges)` and `withContext`.
+- **Extension state is one immutable value**, changed only by events through `update` in `extension/session.cjs`. The views compute what they show from it.
 
 **Behavior rules**
 - **Read facts, never guess.** When a value cannot be read exactly, report it as unknown or unreadable with a reason. Never estimate it. See `readVerifierKey`.
@@ -99,7 +98,7 @@ Every fact has one home. Other files link to that home instead of repeating it.
 - **Subject:** imperative and sentence case, with no trailing full stop, saying what the user gains. For example, "Report circuit size from compiler verifier keys".
 - **Body:** explain why the change was made and what evidence supports it. Wrap at about 76 columns.
 - **Authorship:** the repository owner is the commit author. When an AI assistant contributed, add a `Co-Authored-By:` trailer. Never make the assistant the author, and never use a placeholder identity.
-- **Never commit** `dist/`, `node_modules/`, `*.vsix`, compiled `*.zkir`, `*.prover` or `*.verifier` (except whitelisted fixtures), screenshots, logs, `.env` files, or agent notes such as `AGENT_HANDOFF.md`. Add new artifact types to `.gitignore` in the change that creates them.
+- **Never commit** `dist/`, `node_modules/`, `*.vsix`, compiled `*.zkir`, `*.prover` or `*.verifier` (except whitelisted fixtures), screenshots, generated reports, logs, `.env` files, or agent notes such as `AGENT_HANDOFF.md`. Release images belong to the GitHub release (see `vsce.baseImagesUrl`). Add new artifact types to `.gitignore` in the change that creates them.
 - **Pushing and publishing:**
   - Push only when the owner asks.
   - Force-push only with the owner's explicit approval, using `--force-with-lease`.

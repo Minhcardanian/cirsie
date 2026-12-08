@@ -1,4 +1,5 @@
 import {canonicalJson} from './compare.js';
+import {connections} from './trace.js';
 
 // Structural lint: values that never reach a constraint, assertion, impact or output.
 // These are candidates for review, not proofs of a bug. Cirsie does not model the arithmetic,
@@ -24,17 +25,13 @@ export function lintAnalysis({instructions, edges, data, decoder}) {
   if (partial) {
     return {status: 'skipped', reason: 'partial_decode', ...empty};
   }
-  const incoming = new Map(), consumers = new Map();
-  for (const {source, target} of edges) {
-    if (!incoming.has(target)) incoming.set(target, []);
-    incoming.get(target).push(source);
-    consumers.set(source, (consumers.get(source) ?? 0) + 1);
-  }
+  const {incoming, outgoing} = connections(edges);
+  const consumers = new Map([...outgoing].map(([id, list]) => [id, list.length]));
   const sinks = instructions.filter(isSink).map(row => String(row.index));
   // Walk backwards from every sink. Mark every producer reachable in the decoded graph.
   const anchored = new Set(sinks), queue = [...sinks];
   while (queue.length) {
-    for (const source of incoming.get(queue.pop()) ?? []) {
+    for (const {source} of incoming.get(queue.pop()) ?? []) {
       if (!anchored.has(source)) { anchored.add(source); queue.push(source); }
     }
   }

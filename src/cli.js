@@ -1,10 +1,10 @@
-import {applyConfig, describeSelector} from './config.js';
+// Command-line front end for scripts, CI and agents. Every command can print JSON.
+import {describeSelector} from './config.js';
 import {readProjectConfig} from './config-node.js';
 import {sarifReport} from './sarif.js';
-// Command-line front end for scripts, CI and agents. Every command can print JSON.
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
-import {analysisJson, analysisJsonParts, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
+import {analysisJsonParts, analyzeArtifact, compareArtifacts, comparisonMarkdown, withContext} from './analysis.js';
 import {checkArtifactSize, limits, limitsFor, maxInstructionLimit} from './parser.js';
 import {engineAnalysis, enginePath, runEngine} from './engine-node.js';
 import {trace} from './trace.js';
@@ -38,37 +38,32 @@ Exit codes: 0 success, 1 a --fail-on rule matched, 2 usage or input error.`;
 
 export class UsageError extends Error {}
 
+const switches = {'--json': 'json', '--markdown': 'markdown', '--sarif': 'sarif', '-h': 'help', '--help': 'help'};
+const integers = {'--depth': ['depth', 1], '--limit': ['limit', 1], '--max-bytes': ['maxBytes', 1024],
+  '--max-instructions': ['maxInstructions', 1, maxInstructionLimit]};
+
 export function parseArgs(argv) {
   const options = {json: false, markdown: false, failOn: [], direction: 'backward', depth: 2, limit: 200,
     maxBytes: limits.artifactBytes, maxInstructions: limits.instructions};
   const positional = [];
-  const integer = (name, value, minimum, maximum = Number.MAX_SAFE_INTEGER) => {
-    const number = Number(value);
-    if (!Number.isInteger(number) || number < minimum || number > maximum) {
-      throw new UsageError(maximum === Number.MAX_SAFE_INTEGER ? `${name} needs an integer of at least ${minimum}.`
-        : `${name} needs an integer from ${minimum} to ${maximum}.`);
-    }
-    return number;
-  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
       if (i + 1 >= argv.length) throw new UsageError(`${arg} needs a value.`);
       return argv[++i];
     };
-    if (arg === '--json') options.json = true;
-    else if (arg === '--markdown') options.markdown = true;
-    else if (arg === '--sarif') options.sarif = true;
-    else if (arg === '--fail-on') options.failOn.push(...value().split(',').map(rule => rule.trim()).filter(Boolean));
+    if (Object.hasOwn(switches, arg)) options[switches[arg]] = true;
+    else if (Object.hasOwn(integers, arg)) {
+      const [key, minimum, maximum] = integers[arg], number = Number(value());
+      if (!Number.isInteger(number) || number < minimum || number > (maximum ?? Number.MAX_SAFE_INTEGER)) {
+        throw new UsageError(maximum ? `${arg} needs an integer from ${minimum} to ${maximum}.` : `${arg} needs an integer of at least ${minimum}.`);
+      }
+      options[key] = number;
+    } else if (arg === '--fail-on') options.failOn.push(...value().split(',').map(rule => rule.trim()).filter(Boolean));
     else if (arg === '--direction') {
       options.direction = value();
       if (!['backward', 'forward'].includes(options.direction)) throw new UsageError('--direction is backward or forward.');
-    } else if (arg === '--depth') options.depth = integer('--depth', value(), 1);
-    else if (arg === '--limit') options.limit = integer('--limit', value(), 1);
-    else if (arg === '--max-bytes') options.maxBytes = integer('--max-bytes', value(), 1024);
-    else if (arg === '--max-instructions') options.maxInstructions = integer('--max-instructions', value(), 1, maxInstructionLimit);
-    else if (arg === '-h' || arg === '--help') options.help = true;
-    else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
+    } else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
     else positional.push(arg);
   }
   return {command: positional[0], args: positional.slice(1), options};
@@ -184,104 +179,112 @@ export function parseIndex(value) {
   return index;
 }
 
+/** @typedef {{code: number, stdout: (string | Uint8Array)[], stderr?: string[]}} Outcome what a command prints */
+
+const line = text => text.endsWith('\n') ? text : text + '\n';
+
+// Only the last artifact, the candidate of a comparison, reports .cirsie.json entries that match nothing.
+async function loadAnalyses({files, request = {}}, {cwd, engine, version, maxBytes, maxInstructions}) {
+  const policy = readProjectConfig(cwd);
+  let raws, engineResult;
+  if (engine) {
+    const read = async file => {
+      const bytes = await readFile(path.resolve(cwd, file));
+      checkArtifactSize(bytes.byteLength, limitsFor({maxBytes, maxInstructions}).artifactBytes);
+      return bytes;
+    };
+    const analyzed = Promise.all(files.map(read)).then(inputs => runEngine(engine, inputs, {maxInstructions, ...request}));
+    [engineResult] = await Promise.all([analyzed, policy]);
+    raws = engineResult.sides.map((side, i) => engineAnalysis(side, path.basename(path.resolve(cwd, files[i])), version,
+      engineResult.fragments.slice(2 * i, 2 * i + 2)));
+  } else {
+    raws = await Promise.all(files.map(file => Promise.all([loadArtifact(file, {cwd, maxBytes, maxInstructions, version}), policy])
+      .then(([raw]) => raw)));
+  }
+  const config = await policy;
+  const analyses = [];
+  for (const [i, raw] of raws.entries()) {
+    analyses.push(withContext(raw, {config, provingSize: await readProvingSize(path.resolve(cwd, files[i]))}));
+  }
+  const last = analyses[analyses.length - 1];
+  const notices = (last.lint.unmatched ?? []).map(entry =>
+    `cirsie: .cirsie.json has no match in ${last.artifact.name} for ${describeSelector(entry)}\n`);
+  return {analyses, notices, comparison: engineResult?.comparison, trace: engineResult?.sides[0].trace};
+}
+
+// A command's only I/O is `load`. runCli prints the load notices first, even when the command then fails.
+/** @type {Record<string, (args: string[], options: any, load: Function) => Promise<Outcome>>} */
+const commands = {
+  async analyze([file], options, load) {
+    const {analyses: [analysis]} = await load({files: [file], request: {graph: options.json}});
+    return {code: 0, stdout: options.json ? analysisJsonParts(analysis) : [line(analyzeText(analysis))]};
+  },
+  async lint([file], options, load) {
+    const rules = options.failOn;
+    for (const rule of rules) if (!['warning', 'note', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or note, not ${rule}.`);
+    const {analyses: [analysis]} = await load({files: [file]});
+    const {lint} = analysis;
+    const text = options.sarif ? JSON.stringify(sarifReport(analysis, file, options.cwd))
+      : options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis);
+    const hit = rules.includes('info') || rules.includes('note') ? lint.findings.length
+      : rules.includes('warning') ? lint.counts.warning : 0;
+    return {code: hit ? 1 : 0, stdout: [line(text)]};
+  },
+  async diff(args, options, load) {
+    if (args.length < 2) throw new UsageError('diff needs a baseline and a candidate.');
+    const loaded = await load({files: args.slice(0, 2), request: {graph: options.json}});
+    const [baseline, candidate] = loaded.analyses;
+    const comparison = compareArtifacts(baseline, candidate, loaded.comparison);
+    const failures = diffFailures(baseline, candidate, comparison, options.failOn);
+    // Markdown wins over JSON, as it always has.
+    const stdout = options.sarif ? [line(JSON.stringify(sarifReport(candidate, args[1], options.cwd, {baseline, comparison})))]
+      : options.markdown ? [line(comparisonMarkdown(baseline, candidate, comparison))]
+      : options.json ? analysisJsonParts(baseline, candidate, comparison) : [line(diffText(baseline, candidate, comparison))];
+    return {code: failures.length ? 1 : 0, stdout, stderr: failures.map(failure => `fail-on: ${failure}\n`)};
+  },
+  async trace([file, index], options, load) {
+    // Load errors come before a bad instruction number, as without the engine.
+    let start, badIndex;
+    try { start = parseIndex(index); } catch (error) { badIndex = error; }
+    const {direction, depth, limit} = options;
+    const loaded = await load({files: [file], request: badIndex ? {} : {trace: {start, direction, depth, limit}}});
+    if (badIndex) throw badIndex;
+    if (loaded.trace?.error) throw new RangeError(loaded.trace.error);
+    const result = loaded.trace ?? trace(loaded.analyses[0], start, options);
+    return {code: 0, stdout: [line(options.json ? JSON.stringify(result) : traceText(result))]};
+  },
+};
+
 /** Runs one command. Returns the exit code; never calls process.exit. */
 export async function runCli(argv, {stdout, stderr, cwd = process.cwd(), version = '0.0.0', serve, engine = enginePath()} = {}) {
-  const write = text => stdout.write(text.endsWith('\n') ? text : text + '\n');
-  const writeParts = parts => { for (const part of parts) stdout.write(part); };
+  const notices = [];
+  const print = outcome => {
+    for (const text of notices) stderr.write(text);
+    for (const text of outcome.stdout) stdout.write(text);
+    for (const text of outcome.stderr ?? []) stderr.write(text);
+    return outcome.code;
+  };
   try {
     const {command, args, options} = parseArgs(argv);
-    if (options.help || !command) { write(usage); return command || options.help ? 0 : 2; }
+    if (options.help || !command) return print({code: command || options.help ? 0 : 2, stdout: [line(usage)]});
     if (options.sarif && (!['lint', 'diff'].includes(command) || options.json || options.markdown)) {
       throw new UsageError('--sarif requires lint or diff and selects its own output format.');
     }
-    const {maxBytes, maxInstructions} = options;
-    // Analyzes the artifacts with the native engine when it is built, else with the JavaScript core.
-    // Only the candidate of a comparison reports .cirsie.json entries that match nothing.
-    const load = async (files, request = {}) => {
-      for (const file of files) if (!file) throw new UsageError(`${command} needs an artifact path.`);
-      const policy = readProjectConfig(cwd);
-      let raws, engineResult;
-      if (engine) {
-        const read = async file => {
-          const bytes = await readFile(path.resolve(cwd, file));
-          checkArtifactSize(bytes.byteLength, limitsFor({maxBytes, maxInstructions}).artifactBytes);
-          return bytes;
-        };
-        const analyzed = Promise.all(files.map(read)).then(inputs => runEngine(engine, inputs, {maxInstructions, ...request}));
-        [engineResult] = await Promise.all([analyzed, policy]);
-        raws = engineResult.sides.map((side, i) => engineAnalysis(side, path.basename(path.resolve(cwd, files[i])), version,
-          engineResult.fragments.slice(2 * i, 2 * i + 2)));
-      } else {
-        raws = await Promise.all(files.map(file => Promise.all([loadArtifact(file, {cwd, maxBytes, maxInstructions, version}), policy])
-          .then(([raw]) => raw)));
-      }
-      const config = await policy;
-      const analyses = [];
-      for (const [i, raw] of raws.entries()) {
-        const analysis = {...applyConfig(raw, config), provingSize: await readProvingSize(path.resolve(cwd, files[i]))};
-        for (const entry of i === raws.length - 1 ? analysis.lint.unmatched ?? [] : []) {
-          stderr.write(`cirsie: .cirsie.json has no match in ${analysis.artifact.name} for ${describeSelector(entry)}\n`);
-        }
-        analyses.push(analysis);
-      }
-      return {analyses, comparison: engineResult?.comparison, trace: engineResult?.sides[0].trace};
-    };
-    const report = (baseline, candidate, comparison) => baseline.fragments
-      ? writeParts(analysisJsonParts(baseline, candidate, comparison)) : write(analysisJson(baseline, candidate, comparison));
-    const failRules = options.failOn;
-    switch (command) {
-      case 'analyze': {
-        const {analyses: [analysis]} = await load([args[0]], {graph: options.json});
-        if (options.json) report(analysis);
-        else write(analyzeText(analysis));
-        return 0;
-      }
-      case 'lint': {
-        for (const rule of failRules) if (!['warning', 'note', 'info'].includes(rule)) throw new UsageError(`lint --fail-on takes warning or note, not ${rule}.`);
-        const {analyses: [analysis]} = await load([args[0]]);
-        const {lint} = analysis;
-        if (options.sarif) write(JSON.stringify(sarifReport(analysis, args[0], cwd)));
-        else write(options.json ? JSON.stringify({artifact: analysis.artifact.name, ...lint}) : lintText(analysis));
-        const hit = failRules.includes('info') || failRules.includes('note') ? lint.findings.length
-          : failRules.includes('warning') ? lint.counts.warning : 0;
-        return hit ? 1 : 0;
-      }
-      case 'diff': {
-        if (args.length < 2) throw new UsageError('diff needs a baseline and a candidate.');
-        const loaded = await load(args.slice(0, 2), {graph: options.json});
-        const [baseline, candidate] = loaded.analyses;
-        const comparison = compareArtifacts(baseline, candidate, loaded.comparison);
-        const failures = diffFailures(baseline, candidate, comparison, failRules);
-        if (options.sarif) write(JSON.stringify(sarifReport(candidate, args[1], cwd, {baseline, comparison})));
-        else if (options.markdown) write(comparisonMarkdown(baseline, candidate, comparison));
-        else if (options.json) report(baseline, candidate, comparison);
-        else write(diffText(baseline, candidate, comparison));
-        for (const failure of failures) stderr.write(`fail-on: ${failure}\n`);
-        return failures.length ? 1 : 0;
-      }
-      case 'trace': {
-        // Load errors come before a bad instruction number, as without the engine.
-        let start, badIndex;
-        try { start = parseIndex(args[1]); } catch (error) { badIndex = error; }
-        const {direction, depth, limit} = options;
-        const loaded = await load([args[0]], badIndex ? {} : {trace: {start, direction, depth, limit}});
-        if (badIndex) throw badIndex;
-        if (loaded.trace?.error) throw new RangeError(loaded.trace.error);
-        const result = loaded.trace ?? trace(loaded.analyses[0], start, options);
-        write(options.json ? JSON.stringify(result) : traceText(result));
-        return 0;
-      }
-      case 'mcp':
-        if (!serve) throw new UsageError('The mcp command is only available from the cirsie executable.');
-        await serve();
-        return 0;
-      default:
-        throw new UsageError(`Unknown command ${command}.`);
+    if (command === 'mcp') {
+      if (!serve) throw new UsageError('The mcp command is only available from the cirsie executable.');
+      await serve();
+      return 0;
     }
+    if (!Object.hasOwn(commands, command)) throw new UsageError(`Unknown command ${command}.`);
+    const load = request => {
+      for (const file of request.files) if (!file) throw new UsageError(`${command} needs an artifact path.`);
+      return loadAnalyses(request, {cwd, engine, version, maxBytes: options.maxBytes, maxInstructions: options.maxInstructions})
+        .then(loaded => { notices.push(...loaded.notices); return loaded; });
+    };
+    return print(await commands[command](args, {...options, cwd}, load));
   } catch (error) {
-    stderr.write(`cirsie: ${error.message}\n`);
-    if (error.code === 'limit_exceeded') stderr.write('Raise the limits with --max-bytes and --max-instructions.\n');
-    if (error instanceof UsageError) stderr.write('Run cirsie --help for usage.\n');
-    return 2;
+    return print({code: 2, stdout: [], stderr: [`cirsie: ${error.message}\n`,
+      ...(error.code === 'limit_exceeded' ? ['Raise the limits with --max-bytes and --max-instructions.\n'] : []),
+      ...(error instanceof UsageError ? ['Run cirsie --help for usage.\n'] : [])]});
   }
 }

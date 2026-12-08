@@ -13,7 +13,7 @@ export const limits = Object.freeze({
   jsonDepth: 40,
 });
 
-/** The highest instruction limit a caller may request. A 407,311-instruction circuit analyzes in about 5.5 s and 0.84 GB. */
+/** The highest instruction limit a caller may request. */
 export const maxInstructionLimit = 500_000;
 
 /**

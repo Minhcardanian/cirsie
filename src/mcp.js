@@ -1,13 +1,12 @@
 // Model Context Protocol server over stdio: newline-delimited JSON-RPC 2.0.
 // Tools return compact, bounded JSON so an agent can inspect large circuits without flooding its context.
 import {once} from 'node:events';
-import {compareArtifacts} from './analysis.js';
+import {compareArtifacts, withContext} from './analysis.js';
 import path from 'node:path';
 import {createAnalysisCache} from './artifact-cache.js';
 import {readProvingSize} from './keys-node.js';
-import {applyConfig} from './config.js';
 import {readProjectConfig} from './config-node.js';
-import {trace} from './trace.js';
+import {connections, trace} from './trace.js';
 
 const modernVersion = '2026-07-28';
 const legacyVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -70,6 +69,11 @@ function validateArguments({properties, required}, args) {
   }
 }
 
+// Accepted findings and stale .cirsie.json entries, present only when a policy file applied.
+const policyFields = (lint, limit, listAccepted) => lint.accepted ? {...(listAccepted ? {accepted: lint.accepted.slice(0, limit)} : {}),
+  acceptedCount: lint.accepted.length, unmatched: lint.unmatched.slice(0, limit), unmatchedCount: lint.unmatched.length} : {};
+const lintStatus = lint => ({status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}), counts: lint.counts, sinks: lint.sinks});
+
 function summary(analysis) {
   const {artifact, decoder, summary: facts, diagnostics, lint} = analysis;
   return {artifact, decoder: {status: decoder.status, revision: decoder.revision,
@@ -79,8 +83,7 @@ function summary(analysis) {
   communicationsCommitment: facts.communicationsCommitment, opcodes: facts.opcodes,
   diagnostics: {count: diagnostics.length, first: diagnostics.slice(0, 20)},
   provingSize: analysis.provingSize ?? {status: 'missing'},
-  lint: {status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}), counts: lint.counts, sinks: lint.sinks,
-    ...(lint.accepted ? {acceptedCount: lint.accepted.length, unmatched: lint.unmatched.slice(0, 100), unmatchedCount: lint.unmatched.length} : {})}};
+  lint: {...lintStatus(lint), ...policyFields(lint, 100, false)}};
 }
 
 function describeRow(analysis, index) {
@@ -97,7 +100,7 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0', analyz
     const load = async file => {
       policy ??= readProjectConfig(cwd);
       const [analysis, config] = await Promise.all([loadRaw(file), policy]);
-      return {...applyConfig(analysis, config), provingSize: await readProvingSize(path.resolve(cwd, file))};
+      return withContext(analysis, {config, provingSize: await readProvingSize(path.resolve(cwd, file))});
     };
     switch (name) {
       case 'analyze_zkir':
@@ -106,11 +109,8 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0', analyz
         const analysis = await load(args.path);
         const limit = args.limit ?? 100;
         const {lint} = analysis;
-        return {artifact: analysis.artifact.name, status: lint.status, ...(lint.reason ? {reason: lint.reason} : {}),
-          counts: lint.counts, sinks: lint.sinks, findings: lint.findings.slice(0, limit),
-          ...(lint.accepted ? {accepted: lint.accepted.slice(0, limit), acceptedCount: lint.accepted.length,
-            unmatched: lint.unmatched.slice(0, limit), unmatchedCount: lint.unmatched.length} : {}),
-          omitted: Math.max(0, lint.findings.length - limit)};
+        return {artifact: analysis.artifact.name, ...lintStatus(lint), findings: lint.findings.slice(0, limit),
+          ...policyFields(lint, limit, true), omitted: Math.max(0, lint.findings.length - limit)};
       }
       case 'compare_zkir': {
         const [baseline, candidate] = await Promise.all([load(args.baseline), load(args.candidate)]);
@@ -150,9 +150,8 @@ export function createToolRunner({cwd = process.cwd(), version = '0.0.0', analyz
         const index = args.instruction;
         const row = analysis.instructions[index];
         if (!row) throw new RangeError(`Instruction ${index} does not exist. The artifact has ${analysis.instructions.length} instructions.`);
-        const id = String(index);
-        const producers = analysis.edges.filter(edge => edge.target === id);
-        const consumers = analysis.edges.filter(edge => edge.source === id);
+        const {incoming, outgoing} = connections(analysis.edges);
+        const producers = incoming.get(String(index)) ?? [], consumers = outgoing.get(String(index)) ?? [];
         return {index, opcode: row.opcode, raw: row.raw, decoded: row.decoded, operands: row.operands,
           definitions: row.definitions,
           producerCount: producers.length, consumerCount: consumers.length,

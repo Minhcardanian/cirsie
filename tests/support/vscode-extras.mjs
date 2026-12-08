@@ -14,7 +14,7 @@ export function editorApis(record = {}) {
   const disposable = () => ({dispose() {}});
   return {
     DocumentLink: class { constructor(range, target) { Object.assign(this, {range, target}); } },
-    Range, Diagnostic, DiagnosticRelatedInformation, Location, FileType: {SymbolicLink: 64}, Hover, MarkdownString, RelativePattern,
+    Range, Diagnostic, DiagnosticRelatedInformation, Location, FileType: {File: 1, Directory: 2, SymbolicLink: 64}, Hover, MarkdownString, RelativePattern,
     DiagnosticSeverity: {Error: 0, Warning: 1, Information: 2, Hint: 3},
     ProgressLocation: {Notification: 15, Window: 10},
     languages: {

@@ -55,8 +55,9 @@ export function runEngine(binary, artifacts, {maxInstructions, graph = false, tr
 }
 
 /**
- * An analysis object for the CLI from one engine side. It has the fields the CLI reads; the instruction rows
- * it holds are the ones lint findings and the first 100 changes refer to, and the graph stays in `fragments`.
+ * @typedef {ReturnType<typeof engineAnalysis>} EngineAnalysis An Analysis with no `instructions` or `edges`.
+ * `data.instructions` holds only the rows that findings and the first 100 changes name; the graph stays in
+ * `fragments`. Only the CLI's text and JSON output accept it.
  */
 export function engineAnalysis(side, name, toolVersion, fragments) {
   const {artifact, decoder, hasOutputSignature, version, summary, diagnostics, warnings, lint, edgeCount, locations, rows} = side;

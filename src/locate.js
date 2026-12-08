@@ -38,10 +38,10 @@ function closingQuote(text, open) {
   }
 }
 
-/** @returns {{instructions: Span[], inputs: Span[]}} */
-export function locate(text) {
+/** Maps an offset in `text` to its zero-based line and UTF-16 character. */
+export function positionsOf(text) {
   const lineStarts = lineStartsOf(text);
-  const position = offset => {
+  return offset => {
     let low = 0, high = lineStarts.length - 1;
     while (low < high) {
       const middle = (low + high + 1) >> 1;
@@ -49,6 +49,11 @@ export function locate(text) {
     }
     return {line: low, character: offset - lineStarts[low]};
   };
+}
+
+/** @returns {{instructions: Span[], inputs: Span[]}} */
+export function locate(text) {
+  const position = positionsOf(text);
   /** @type {{instructions: Span[], inputs: Span[]}} */
   const result = {instructions: [], inputs: []};
   // stack frames: {target?: Span[], elementStart?: number}

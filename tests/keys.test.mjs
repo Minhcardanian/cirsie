@@ -3,7 +3,7 @@ import {mkdir, mkdtemp, readFile, rm, utimes, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {runCli} from '../src/cli.js';
+import {cli} from './support/cli.mjs';
 import {compareProvingSize, describeProvingSize, readVerifierKey} from '../src/keys.js';
 import {readProvingSize, verifierKeyPath} from '../src/keys-node.js';
 import {createToolRunner} from '../src/mcp.js';
@@ -96,7 +96,7 @@ test('finds the key the compiler writes beside the zkir folder and flags a stale
   assert.deepEqual(await readProvingSize(artifacts.none), {status: 'missing'});
   const size = await readProvingSize(artifacts.small);
   assert.deepEqual(size, {status: 'read', k: 9, publicInputs: 100, format: 'v7', keyBytes: 64,
-    source: path.join('keys', 'circuit.verifier'), proverKeyBytes: 4096});
+    source: 'keys/circuit.verifier', proverKeyBytes: 4096});
   const old = new Date(Date.now() - 60_000);
   await utimes(path.join(path.dirname(artifacts.small), '..', 'keys', 'circuit.verifier'), old, old);
   assert.equal((await readProvingSize(artifacts.small)).stale, true);
@@ -104,11 +104,7 @@ test('finds the key the compiler writes beside the zkir folder and flags a stale
 
 test('the CLI reports k, gates on growth and requires keys for the k rule', async t => {
   const {root, artifacts} = await build(t, {before: 13, after: 14, none: undefined});
-  const run = async argv => {
-    let stdout = '', stderr = '';
-    const code = await runCli(argv, {stdout: {write: text => { stdout += text; }}, stderr: {write: text => { stderr += text; }}, cwd: root});
-    return {code, stdout, stderr};
-  };
+  const run = argv => cli(argv, {cwd: root});
   assert.match((await run(['analyze', artifacts.before])).stdout, /circuit size k = 13 \(a domain of 8,192 rows\)/);
   const grew = await run(['diff', artifacts.before, artifacts.after, '--fail-on', 'k']);
   assert.equal(grew.code, 1);
@@ -166,4 +162,24 @@ test('the sidebar shows the size for the baseline and its change for the candida
   // Key generation finishes after the zkir is written, so the key file has its own watcher.
   const keyWatcher = host.watchers.findLast(entry => !entry.disposed && entry.pattern.pattern === 'circuit.verifier');
   assert.ok(keyWatcher && keyWatcher.created.length && keyWatcher.deleted.length, 'the verifier key is watched for creation and changes');
+});
+
+test('the CLI and the sidebar read the same answer from an odd key file', async t => {
+  // The two readers once disagreed: only the extension capped the size, and only the CLI rejected a folder.
+  const {root, artifacts} = await build(t, {large: 9, folder: undefined});
+  const largeKey = path.join(root, 'large', 'keys', 'circuit.verifier');
+  await writeFile(largeKey, Buffer.concat([header(9), Buffer.alloc(1024 * 1024)]));
+  await mkdir(path.join(root, 'folder', 'keys', 'circuit.verifier'), {recursive: true});
+  const host = createHost();
+  t.after(() => host.restore());
+  await host.activate();
+  for (const [name, reason] of [['large', 'the file is larger than a verifier key'], ['folder', 'not a regular file']]) {
+    assert.deepEqual(await readProvingSize(artifacts[name]), {status: 'unreadable', reason, source: 'keys/circuit.verifier'});
+    assert.equal(await host.execute('zkirExplorer.openFile', host.uri(artifacts[name])), true, host.errors.join(' '));
+    const row = host.root().find(row => row.label === 'Circuit size');
+    assert.equal(row.description, 'Unknown · unreadable verifier key', name);
+    assert.equal(row.tooltip, `Circuit size unknown: ${reason} (keys/circuit.verifier).`, name);
+    const analyzed = await cli(['analyze', artifacts[name]], {cwd: root});
+    assert.ok(analyzed.stdout.includes(`circuit size unknown: ${reason} (keys/circuit.verifier)`), analyzed.stdout);
+  }
 });

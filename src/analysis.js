@@ -1,11 +1,13 @@
 import {ArtifactError, checkArtifactSize, limitsFor, parse} from './parser.js';
 import {canonicalJson, compareInstructions} from './compare.js';
 import {lintAnalysis, newFindings} from './lint.js';
-import {describeSelector} from './config.js';
+import {applyConfig, describeSelector} from './config.js';
 import {locate} from './locate.js';
 import {compareProvingSize, describeProvingSize, sizeProblem} from './keys.js';
 
 const schemaVersion = 1;
+
+/** @typedef {Awaited<ReturnType<typeof analyzeArtifact>>} Analysis */
 
 function histogram(instructions) {
   const counts = new Map();
@@ -47,6 +49,12 @@ export async function analyzeArtifact(bytes, name, toolVersion, options, crypto 
       communicationsCommitment: data.do_communications_commitment,
     },
   };
+}
+
+/** Applies the project's .cirsie.json (or records why it could not be read) and adds the circuit size. */
+export function withContext(analysis, {config, configError, provingSize} = {}) {
+  const applied = applyConfig(analysis, config);
+  return {...applied, ...(configError ? {lint: {...applied.lint, configError}} : {}), ...(provingSize ? {provingSize} : {})};
 }
 
 const same = (a, b) => canonicalJson(a) === canonicalJson(b);
@@ -151,12 +159,8 @@ function report(baseline, candidate, comparison, graph) {
   return result;
 }
 
-export function analysisJson(baseline, candidate, comparison) {
-  return JSON.stringify(report(baseline, candidate, comparison, analysis => analysis)) + '\n';
-}
-
 /**
- * The same report as text pieces and byte arrays, in output order. Analyses from the native engine carry
+ * The JSON report as text pieces and byte arrays, in output order. Analyses from the native engine carry
  * their instructions and edges as pre-serialized JSON `fragments`, which are written as they are.
  * @returns {(string | Uint8Array)[]}
  */
@@ -166,6 +170,7 @@ export function analysisJsonParts(baseline, candidate, comparison) {
   const hold = bytes => marker + (fragments.push(bytes) - 1);
   const text = JSON.stringify(report(baseline, candidate, comparison, analysis => analysis.fragments
     ? {instructions: hold(analysis.fragments[0]), edges: hold(analysis.fragments[1])} : analysis)) + '\n';
+  if (!fragments.length) return [text];
   // Each placeholder is serialized as a quoted string, with its control character escaped.
   const quoted = JSON.stringify(marker).slice(0, -1);
   const parts = [];
@@ -178,6 +183,9 @@ export function analysisJsonParts(baseline, candidate, comparison) {
   parts.push(text.slice(last));
   return parts;
 }
+
+/** The JSON report for analyses from the JavaScript core. */
+export const analysisJson = (baseline, candidate, comparison) => /** @type {string} */ (analysisJsonParts(baseline, candidate, comparison)[0]);
 
 const escapeMarkdown = text => String(text).replace(/[\r\n\u2028\u2029]/g, ' ')
   .replace(/[&<>]/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[char]))

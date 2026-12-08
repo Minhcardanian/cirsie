@@ -2,16 +2,12 @@ import {test} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {runCli} from '../src/cli.js';
+import {cli} from './support/cli.mjs';
 import {trace} from '../src/trace.js';
 import {readFile} from 'node:fs/promises';
 import {analyzeArtifact} from '../src/analysis.js';
 
-const run = async (...argv) => {
-  let stdout = '', stderr = '';
-  const code = await runCli(argv, {stdout: {write: text => { stdout += text; }}, stderr: {write: text => { stderr += text; }}});
-  return {code, stdout, stderr};
-};
+const run = (...argv) => cli(argv);
 
 test('analyze prints a summary and the JSON export', async () => {
   const text = await run('analyze', 'public/examples/branching.zkir');
@@ -57,6 +53,7 @@ test('diff gates on opcode growth, instruction growth, metadata and lint', async
   assert.equal(lint.code, 1);
   assert.match(lint.stderr, /5 new lint findings/);
   assert.match((await run('diff', base, changed, '--markdown')).stdout, /^# Circuit comparison/);
+  assert.match((await run('diff', base, changed, '--json', '--markdown')).stdout, /^# Circuit comparison/);
   assert.equal((await run('diff', base, changed, '--fail-on', 'nonsense')).code, 2);
 });
 

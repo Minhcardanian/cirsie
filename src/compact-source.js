@@ -1,5 +1,7 @@
 // Compact 0.36.1 drops source positions when it serializes ZKIR.
 // Index identifiers in one exported circuit and keep the reason for each approximate match.
+import {positionsOf} from './locate.js';
+
 const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*(?:"|$)|[$_\p{ID_Start}][$_\p{ID_Continue}]*|[()[\]{}:,;=]/gu;
 const identifier = /^[$_\p{ID_Start}][$_\p{ID_Continue}]*$/u;
 
@@ -32,19 +34,10 @@ export function indexCompactSource(text, circuitName) {
   const body = words.findIndex((token, i) => i > declaration && ['{', ';'].includes(token.value));
   if (body === -1 || words[body].value === ';') return null;
 
-  const starts = [0];
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === '\n' || (text[i] === '\r' && text[i + 1] !== '\n')) starts.push(i + 1);
-  }
+  const position = positionsOf(text);
   function location(token, rank, detail) {
-    let low = 0, high = starts.length - 1;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (starts[mid] <= token.start) low = mid;
-      else high = mid - 1;
-    }
-    const character = token.start - starts[low];
-    return {line: low, character, endCharacter: character + token.value.length, rank, detail};
+    const {line, character} = position(token.start);
+    return {line, character, endCharacter: character + token.value.length, rank, detail};
   }
   const params = new Map(), bindings = new Map(), calls = [];
   let depth = 0;

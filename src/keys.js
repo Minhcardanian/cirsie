@@ -19,7 +19,6 @@ const layouts = {
   v7: {stdlibVersion: 2, stdlibK: 46, publicInputs: 47, halo2Version: 51, halo2K: 52},
   v6: {stdlibVersion: 1, publicInputs: 45, halo2Version: 49, halo2K: 50},
 };
-export const verifierFormats = Object.keys(layouts);
 const tag = 'midnight:verifier-key[';
 
 /**
@@ -42,6 +41,30 @@ export function readVerifierKey(bytes) {
   if (layout.stdlibK !== undefined && k !== bytes[layout.stdlibK]) return {reason: 'the two copies of k disagree'};
   if (k < 1 || k > 32) return {reason: `k = ${k} is outside the valid range`};
   return {k, publicInputs: view.getUint32(layout.publicInputs, true), format};
+}
+
+/** Bytes readVerifierKey reads, and the largest file accepted as a key. */
+export const keyHeaderBytes = 64;
+export const maxKeyBytes = 1024 * 1024;
+
+/** The key `compact compile` writes for build/zkir/<name>.zkir is build/keys/<name>.verifier. */
+export function verifierKeyName(folderName, artifactName) {
+  return folderName === 'zkir' ? artifactName.replace(/\.zkir$/, '') + '.verifier' : null;
+}
+
+export const proverKeyName = keyName => keyName.replace(/\.verifier$/, '.prover');
+
+/** @returns {ProvingSize} for what a file reader found; a null `key` or `prover` means that file does not exist. */
+export function provingSizeFrom({keyName, key, header, artifactMtime, prover}) {
+  if (!key) return {status: 'missing'};
+  const source = `keys/${keyName}`;
+  if (!key.isFile) return {status: 'unreadable', reason: 'not a regular file', source};
+  if (key.size > maxKeyBytes) return {status: 'unreadable', reason: 'the file is larger than a verifier key', source};
+  const read = readVerifierKey(header ?? new Uint8Array());
+  if ('reason' in read) return {status: 'unreadable', reason: read.reason, source};
+  return {status: 'read', ...read, keyBytes: key.size, source,
+    ...(prover?.isFile ? {proverKeyBytes: prover.size} : {}),
+    ...(key.mtime < artifactMtime ? {stale: true} : {})};
 }
 
 /** Text for a ProvingSize, or undefined when no key was found. */

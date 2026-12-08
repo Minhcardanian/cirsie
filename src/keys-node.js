@@ -1,41 +1,33 @@
+// Reads the verifier key beside an artifact from the file system. src/keys.js decides what the bytes mean.
 import {open, stat} from 'node:fs/promises';
 import path from 'node:path';
-import {readVerifierKey} from './keys.js';
+import {keyHeaderBytes, provingSizeFrom, proverKeyName, verifierKeyName} from './keys.js';
 
-/** Header bytes needed by readVerifierKey. */
-export const keyHeaderBytes = 64;
-
-/**
- * Where `compact compile` puts the verifier key for build/zkir/<name>.zkir: build/keys/<name>.verifier.
- * Returns null for an artifact outside a compiler output folder.
- */
+/** Where `compact compile` puts the verifier key for an artifact, or null outside a compiler output folder. */
 export function verifierKeyPath(artifactPath) {
   const folder = path.dirname(artifactPath);
-  if (path.basename(folder) !== 'zkir') return null;
-  const name = path.basename(artifactPath).replace(/\.zkir$/, '');
-  return path.join(path.dirname(folder), 'keys', name + '.verifier');
+  const keyName = verifierKeyName(path.basename(folder), path.basename(artifactPath));
+  return keyName && path.join(path.dirname(folder), 'keys', keyName);
 }
 
 /** @returns {Promise<import('./keys.js').ProvingSize>} */
 export async function readProvingSize(artifactPath) {
   const keyPath = verifierKeyPath(artifactPath);
   if (!keyPath) return {status: 'missing'};
-  const source = path.join('keys', path.basename(keyPath));
+  const keyName = path.basename(keyPath);
   let handle;
   try {
     handle = await open(keyPath);
     const info = await handle.stat();
-    if (!info.isFile()) return {status: 'unreadable', reason: 'not a regular file', source};
+    const key = {isFile: info.isFile(), size: info.size, mtime: info.mtimeMs};
+    if (!key.isFile) return provingSizeFrom({keyName, key, artifactMtime: 0});
     const {buffer, bytesRead} = await handle.read(new Uint8Array(keyHeaderBytes), 0, keyHeaderBytes, 0);
-    const key = readVerifierKey(buffer.subarray(0, bytesRead));
-    if ('reason' in key) return {status: 'unreadable', reason: key.reason, source};
     const [artifact, prover] = await Promise.all([stat(artifactPath),
-      stat(keyPath.replace(/\.verifier$/, '.prover')).catch(() => null)]);
-    return {status: 'read', ...key, keyBytes: info.size, source,
-      ...(prover?.isFile() ? {proverKeyBytes: prover.size} : {}),
-      ...(info.mtimeMs < artifact.mtimeMs ? {stale: true} : {})};
+      stat(path.join(path.dirname(keyPath), proverKeyName(keyName))).catch(() => null)]);
+    return provingSizeFrom({keyName, key, header: buffer.subarray(0, bytesRead), artifactMtime: artifact.mtimeMs,
+      prover: prover && {isFile: prover.isFile(), size: prover.size}});
   } catch (error) {
     if (error.code === 'ENOENT') return {status: 'missing'};
-    return {status: 'unreadable', reason: error.message, source};
+    return {status: 'unreadable', reason: error.message, source: `keys/${keyName}`};
   } finally { await handle?.close(); }
 }

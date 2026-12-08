@@ -5,17 +5,17 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 | Milestone | Status | Acceptance evidence |
 | --- | --- | --- |
 | M1 · Lint corpus | Done | Real and seeded circuits compiled from source. Every circuit decodes completely, and findings match exact subjects. |
-| M2 · CI | Done | SARIF validated against the 2.1.0 schema. The GitHub Action was removed on 2026-12-07. |
+| M2 · CI | Done | SARIF validated against the 2.1.0 schema. |
 | M3 · Accepted findings | Done | Scoped exceptions with reasons in the CLI, MCP and editor. Suppressions are kept in SARIF, and stale entries are reported. |
 | M4 · Compact source | Done | Approximate source jumps, kept separate from the exact ZKIR locations. |
 | M5 · Agent tools | Done | Content-aware MCP cache, version negotiation and an installed Claude Code plugin. |
-| M6 · Schema changes | Done | A comparison with upstream reports drift. It runs on demand since 2026-12-07. |
+| M6 · Schema changes | Done | A comparison with upstream reports drift. |
 | M7 · Daily use and release | Done | Graph navigation, explanations and benchmarks. Both themes and widths checked, and 0.5.0 packages prepared. |
 | M8 · Scale | Done | 1,152 public artifacts decoded, and a 732-instruction circuit added to the corpus and benchmarked. |
 | M9 · Circuit size | Done | k read from v6 and v7 verifier keys and cross-checked against each toolchain's ZKIR tool. |
 | M10 · Formal uniqueness | Declined | See 2026-12-06. |
 | M11 · Large circuits | Done | Opt-in limits up to 500,000 instructions (CLI) and 100,000 (editor), measured on real circuits. |
-| M12 · Native engine | Done | The CLI's decode, lint, locations, hashes, comparison and trace in Rust, byte for byte equal to the JavaScript core on 285 artifacts. |
+| M12 · Native engine | Done | The CLI's analysis in Rust, byte for byte equal to the JavaScript core. |
 
 ## Log
 
@@ -77,5 +77,8 @@ Cirsie inspects the structure of compiled Midnight circuits. Claims about proof 
 - A WebAssembly core was rejected after measurement. The extension and MCP server need JavaScript objects, and on the 407,311-instruction probe the result is 156 MB of JSON that took 8.5 s to parse back, longer than the whole JavaScript analysis.
 - The engine instead serves the CLI, where large circuits are opened. It decodes, lints, locates, hashes, compares and traces in Rust, and returns the graph as JSON that the CLI writes to stdout without parsing. Hashing and locating run on their own threads.
 - Its JSON layer follows JavaScript rules: key order with integer keys first, the last value of a repeated key, number formatting, and escapes for lone surrogates. Every CLI mode gave byte-identical stdout, stderr and exit codes on 285 artifacts (1,630 commands) and on the four probes, including diffs.
-- On the probe, `lint` takes 1.5 s instead of 6.8 s, `analyze --json` 2.4 s instead of 9.0 s, and `diff` against its first 200,000 instructions 2.9 s instead of 10.3 s.
 - The extension's editor stays on the JavaScript core. Its limit is the size of the graph message, not decoding.
+
+**2026-12-08 · Functional core.**
+- The CLI and the extension read verifier keys differently (only one capped the size, only the other rejected a folder). Key reading, applying `.cirsie.json` and the circuit size, and the edge index now each have one pure implementation in the core.
+- The extension's 1,170-line `activate` became one immutable state value changed by events, with the views, source lookup and file reading in separate modules. CLI commands return their output as data. CLI output stayed byte-identical with and without the engine, and lint time was unchanged.

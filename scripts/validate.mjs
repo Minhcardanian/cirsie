@@ -35,7 +35,7 @@ async function packagedImports() {
   if (listed.code) return {ok: false, detail: listed.output.trim().split('\n').slice(-3).join(' ')};
   const files = new Set(listed.output.split('\n').map(line => line.trim()).filter(Boolean));
   const missing = new Set(), seen = new Set();
-  const queue = ['extension/extension.cjs', 'extension/analyze.cjs', 'extension/graph.js'];
+  const queue = ['extension/extension.cjs', 'extension/analyze.cjs', 'extension/graph.js', 'extension/graph.html'];
   while (queue.length) {
     const file = queue.pop();
     if (seen.has(file)) continue;

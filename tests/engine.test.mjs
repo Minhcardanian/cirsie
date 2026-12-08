@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
-import {runCli} from '../src/cli.js';
+import {cli} from './support/cli.mjs';
 import {enginePath} from '../src/engine-node.js';
 import {schemaSource} from '../scripts/engine-schema.mjs';
 
@@ -15,12 +15,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const engine = enginePath();
 const skip = engine ? false : 'the engine is not built (cargo build --release --manifest-path engine/Cargo.toml)';
 
-async function run(argv, withEngine, cwd = root) {
-  let stdout = '', stderr = '';
-  const code = await runCli(argv, {cwd, version: '9.9.9', engine: withEngine ? engine : null,
-    stdout: {write: text => { stdout += text; }}, stderr: {write: text => { stderr += text; }}});
-  return {code, stdout, stderr};
-}
+const run = (argv, withEngine, cwd = root) => cli(argv, {cwd, version: '9.9.9', engine: withEngine ? engine : null});
 
 async function same(argv, cwd) {
   const [js, native] = [await run(argv, false, cwd), await run(argv, true, cwd)];

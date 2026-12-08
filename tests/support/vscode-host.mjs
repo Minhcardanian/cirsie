@@ -1,7 +1,6 @@
-// A minimal in-process VS Code host for extension tests. Each test file runs in its own process,
-// so the extension module captures this mock once and every activate() call starts a fresh session.
+// A minimal in-process VS Code host for extension tests. Every activate() call starts a fresh session.
 import {createRequire} from 'node:module';
-import {readFile, stat} from 'node:fs/promises';
+import {lstat, readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
 import {editorApis} from './vscode-extras.mjs';
 
@@ -50,7 +49,12 @@ export function createHost() {
       onDidChangeWorkspaceFolders: callback => { host.foldersChanged = callback; return disposable(); },
       onDidChangeConfiguration: callback => { host.configChanged = callback; return disposable(); },
       fs: {
-        stat: async file => stat(file.fsPath),
+        // The shape of vscode.FileStat: a FileType bit mask and times in milliseconds.
+        stat: async file => {
+          const [info, link] = await Promise.all([stat(file.fsPath), lstat(file.fsPath)]);
+          const type = (info.isFile() ? 1 : 0) | (info.isDirectory() ? 2 : 0) | (link.isSymbolicLink() ? 64 : 0);
+          return {type, size: info.size, mtime: info.mtimeMs, ctime: info.ctimeMs};
+        },
         readFile: gated,
         writeFile: async (file, bytes) => host.exported.set(file.path, bytes.toString('utf8')),
       },
@@ -96,7 +100,10 @@ export function createHost() {
   };
   const original = Module._load;
   Module._load = function (id, ...args) { return id === 'vscode' ? mock : original.call(this, id, ...args); };
-  const extension = require('../../extension/extension.cjs');
+  // Each host loads the extension afresh, so its `vscode` is this host's mock and not an earlier one.
+  const entry = require.resolve('../../extension/extension.cjs');
+  delete require.cache[entry];
+  const extension = require(entry);
 
   Object.assign(host, {
     mock, uri, panel,

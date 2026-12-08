@@ -4,7 +4,7 @@ import {ReactFlow, Background, Controls, type Node, type Edge} from '@xyflow/rea
 import '@xyflow/react/dist/style.css';
 import {version} from '../package.json';
 import {alignmentDescription, analysisJson, analyzeArtifact, compareArtifacts, comparisonMarkdown} from './analysis.js';
-import {traceFinding} from './trace.js';
+import {connections, traceFinding} from './trace.js';
 import {checkArtifactSize} from './parser.js';
 import './style.css';
 
@@ -22,6 +22,14 @@ function download(filename: string, body: string, type: string) {
 }
 
 type Side = 'baseline' | 'candidate';
+
+function Pager({start, size, total, onMove, label}: {start: number; size: number; total: number; onMove: (start: number) => void; label?: string}) {
+  return <nav className={label ? 'pager' : 'comparetitle'} aria-label={label}>
+    <button disabled={start === 0} onClick={() => onMove(Math.max(0, start - size))}>Previous</button>
+    <span>{start + 1}–{Math.min(start + size, total)}{label ? ` of ${total}` : ''}</span>
+    <button disabled={start + size >= total} onClick={() => onMove(start + size)}>Next</button>
+  </nav>;
+}
 
 function Compare({baseline, candidate, result, onClose, onInspect}: {
   baseline: Analysis; candidate: Analysis; result: Comparison; onClose: () => void; onInspect: (side: Side, index: number) => void;
@@ -71,11 +79,8 @@ function Compare({baseline, candidate, result, onClose, onInspect}: {
     {histogramDelta.length > 100 && <p>Showing the first 100 opcode changes.</p>}
     <details>
       <summary>Inspect instruction changes ({changes.length})</summary>
-      {changes.length > changePage && <nav className="pager" aria-label="Instruction change pages">
-        <button disabled={changeStart === 0} onClick={() => setChangeStart(Math.max(0, changeStart - changePage))}>Previous</button>
-        <span>{changeStart + 1}–{Math.min(changeStart + changePage, changes.length)} of {changes.length}</span>
-        <button disabled={changeStart + changePage >= changes.length} onClick={() => setChangeStart(changeStart + changePage)}>Next</button>
-      </nav>}
+      {changes.length > changePage &&
+        <Pager start={changeStart} size={changePage} total={changes.length} onMove={setChangeStart} label="Instruction change pages"/>}
       {changes.slice(changeStart, changeStart + changePage).map(({beforeIndex, afterIndex}) => {
         const before = beforeIndex === null ? undefined : baseline.instructions[beforeIndex].raw;
         const after = afterIndex === null ? undefined : candidate.instructions[afterIndex].raw;
@@ -93,15 +98,18 @@ function Compare({baseline, candidate, result, onClose, onInspect}: {
   </section>;
 }
 
+const analyze = async (source: Blob | Response, name: string) =>
+  analyzeArtifact(new Uint8Array(await source.arrayBuffer()), name, version);
+
 async function readFile(file: File) {
   checkArtifactSize(file.size);
-  return analyzeArtifact(new Uint8Array(await file.arrayBuffer()), file.name, version);
+  return analyze(file, file.name);
 }
 
 async function readExample(name: string) {
   const response = await fetch(`${import.meta.env.BASE_URL}examples/${name}`);
   if (!response.ok) throw Error(`Could not load ${name}.`);
-  return analyzeArtifact(new Uint8Array(await response.arrayBuffer()), name, version);
+  return analyze(response, name);
 }
 
 function App() {
@@ -118,6 +126,13 @@ function App() {
   const [filter, setFilter] = useState('');
   const [page, setPage] = useState(0);
   const baselineRequest = useRef(0), candidateRequest = useRef(0);
+  const show = (next: Side, index = 0, clearFilters = false) => {
+    setExplained(undefined);
+    setSide(next);
+    setSelected(index);
+    setPage(Math.floor(index / pageSize));
+    if (clearFilters) { setSearch(''); setFilter(''); }
+  };
 
   const result = useMemo(() => baseline && candidate ? compareArtifacts(baseline, candidate) : undefined,
     [baseline, candidate]);
@@ -134,7 +149,7 @@ function App() {
     const finding = explained === undefined ? undefined : inspected?.lint.findings[explained];
     if (inspected && finding) {
       const path = traceFinding(inspected, finding);
-      const readers = new Set(inspected.edges.map(e => e.source));
+      const readers = connections(inspected.edges).outgoing;
       const columns = new Map<number, number>();
       for (const node of path.nodes) {
         const y = columns.get(node.depth) ?? 0;
@@ -152,8 +167,8 @@ function App() {
     }
     if (!inspected?.instructions[selected]) return {nodes, edges, omitted: 0};
     const id = String(selected);
-    const incoming = inspected.edges.filter(edge => edge.target === id);
-    const outgoing = inspected.edges.filter(edge => edge.source === id);
+    const links = connections(inspected.edges);
+    const incoming = links.incoming.get(id) ?? [], outgoing = links.outgoing.get(id) ?? [];
     const relevant = [...incoming.slice(0, graphLimit), ...outgoing.slice(0, graphLimit)];
     const producers = new Set(incoming.map(edge => edge.source));
     const ids = new Set([id, ...relevant.flatMap(edge => [edge.source, edge.target])]);
@@ -181,14 +196,9 @@ function App() {
         : await Promise.all([readExample('baseline.zkir'), readExample('changed.zkir')]);
       if (request !== baselineRequest.current) return;
       candidateRequest.current++;
-      setExplained(undefined);
-      setSide('baseline');
       setBaseline(next);
       setCandidate(reference);
-      setSelected(0);
-      setSearch('');
-      setFilter('');
-      setPage(0);
+      show('baseline', 0, true);
       setCompareError('');
     } catch (failure) {
       if (request === baselineRequest.current) setError((failure as Error).message);
@@ -201,22 +211,18 @@ function App() {
     setCompareError('');
     try {
       const next = await readFile(file);
-      if (request === candidateRequest.current) { setExplained(undefined); setSide('baseline'); setCandidate(next); setSelected(0); setPage(0); }
+      if (request === candidateRequest.current) { setCandidate(next); show('baseline'); }
     } catch (failure) {
       if (request === candidateRequest.current) setCompareError((failure as Error).message);
     }
   }
 
   function inspect(side: Side, index: number) {
-    setExplained(undefined);
-    setSide(side);
-    setSelected(index);
-    setSearch('');
-    setFilter('');
-    setPage(Math.floor(index / pageSize));
+    show(side, index, true);
     requestAnimationFrame(() => graphHeading.current?.focus());
   }
   const current = inspected?.instructions[selected];
+  const mark = (severity?: string) => severity === 'warning' ? '▲' : '●';
   // Strongest finding per instruction, for list markers.
   const lintRows = useMemo(() => {
     const rows = new Map<number, string>();
@@ -254,10 +260,7 @@ function App() {
       {candidate && result && <Compare key={`${baseline?.artifact.sha256}:${candidate.artifact.sha256}`} baseline={baseline} candidate={candidate} result={result} onInspect={inspect} onClose={() => {
         candidateRequest.current++;
         setCandidate(undefined);
-        setExplained(undefined);
-        setSide('baseline');
-        setPage(0);
-        setSelected(0);
+        show('baseline');
       }}/>}
       <div className="meta">
         <span>ZKIR <b>{inspected.artifact.zkirVersion}</b></span>
@@ -300,18 +303,15 @@ function App() {
             {inspected.summary.opcodes.slice(0, 500).map(({opcode}) => <option key={opcode}>{opcode}</option>)}
           </select>
           {inspected.summary.opcodes.length > 500 && <p>Showing the first 500 opcodes. Search for others by name.</p>}
-          {filtered.length > pageSize && <div className="comparetitle">
-            <button disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
-            <span>{page * pageSize + 1}–{Math.min((page + 1) * pageSize, filtered.length)}</span>
-            <button disabled={(page + 1) * pageSize >= filtered.length} onClick={() => setPage(page + 1)}>Next</button>
-          </div>}
+          {filtered.length > pageSize &&
+            <Pager start={page * pageSize} size={pageSize} total={filtered.length} onMove={start => setPage(start / pageSize)}/>}
           <div className="list">{filtered.slice(page * pageSize, (page + 1) * pageSize).map(({opcode, index}) =>
             <button aria-current={selected === index ? 'true' : undefined} className={selected === index ? 'active' : ''}
               key={index} onClick={() => {setExplained(undefined); setSelected(index);}}
-              aria-label={lintRows.has(index) ? `${index} ${opcode}${lintRows.get(index) === 'warning' ? '▲' : '●'}, lint ${lintRows.get(index)}` : undefined}>
+              aria-label={lintRows.has(index) ? `${index} ${opcode}${mark(lintRows.get(index))}, lint ${lintRows.get(index)}` : undefined}>
               <span>{index} </span>{opcode}
               {lintRows.has(index) && <i className="lintmark" data-severity={lintRows.get(index)} aria-hidden="true">
-                {lintRows.get(index) === 'warning' ? '▲' : '●'}</i>}</button>)}</div>
+                {mark(lintRows.get(index))}</i>}</button>)}</div>
         </aside>
         <section className="graph">
           <div className="graphhead"><h3 ref={graphHeading} tabIndex={-1}>{candidate ? (side === 'baseline' ? 'Baseline graph' : 'Candidate graph') : 'Dependency graph'}</h3><small>

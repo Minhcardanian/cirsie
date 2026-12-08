@@ -79,7 +79,7 @@ Findings are review candidates, not confirmed bugs. Lint follows data flow, not 
 | OpenZeppelin token issuer, ECDSA multisig and confidential token | 29 | 2 | 2 | 0 | 0 |
 | Seeded arithmetic cases | 7 | 7 | 7 | 0 | 0 |
 
-Two upstream notes are in voting's `cast`, which hashes `voterKey(sk)` only to pass it to a witness. The other two are in the confidential token's `balanceOf` and `pendingOf`: for `if (!member(account))` the compiler computes the negation but branches on the original bit, so the negation is never read. Both match the compiled code. These figures cover these cases only. The compiler can erase source expressions. Reproduce them with `node scripts/corpus.mjs --require-compiler`, and set `CIRSIE_COMPACT` to try another release. [Sources and licences](tests/corpus/upstream/README.md)
+Two upstream notes are in voting's `cast`, which hashes `voterKey(sk)` only to pass it to a witness. The other two are in the confidential token's `balanceOf` and `pendingOf`: for `if (!member(account))` the compiler computes the negation but branches on the original bit, so the negation is never read. Both match the compiled code. These figures cover these cases only. Reproduce them with `node scripts/corpus.mjs --require-compiler`, and set `CIRSIE_COMPACT` to try another release. [Sources and licences](tests/corpus/upstream/README.md)
 
 ### Accept a reviewed finding
 
@@ -95,8 +95,7 @@ The code is exact and the reason must not be blank. An `instruction` (a zero-bas
 
 A compile without `--skip-zk` writes `build/keys/<circuit>.verifier`. Cirsie reads the size parameter **k** (the circuit uses a domain of 2^k rows) and the public-input count from that key. It shows them as **Circuit size** in the sidebar, the CLI, comparisons and MCP. Each +1 in k doubles the domain.
 
-- k is read, never estimated. Size depends on lookup tables and gadgets, not on opcode counts.
-- Cirsie gives no time or memory figures. Midnight publishes [measured figures by k](https://docs.midnight.network/guides/local-proving).
+- k is read, never estimated: size depends on lookup tables and gadgets, not on opcode counts. Midnight publishes [proving figures by k](https://docs.midnight.network/guides/local-proving).
 - A key older than its artifact is flagged and never compared.
 - Two layouts are accepted: `v7` from Compact 0.36 and later, whose two copies of k must agree, and `v6` from Compact 0.30 and 0.31. Any other layout is reported as unreadable.
 - `node scripts/check-keys.mjs` checks that k matches the toolchain's own `zkir-v3` (v7) or `zkir` (v6, when Compact 0.31.0 is installed) `mock-compile`.
@@ -174,7 +173,7 @@ With the plugin, run `/cirsie:cirsie-review` and give it the paths of the two ar
 | First 100,000 instructions of Passport's variable WebAuthn probe | 100,000 | 875 ms | 3.0 s | 474 ms |
 | The whole probe, CLI only | 407,311 | 5.5 s, 0.84 GB | | |
 
-With the native engine the CLI handles the whole probe 3.5 to 4.7 times faster. The times below are wall time including Node start-up, medians of three runs:
+With the native engine (wall time including Node start-up, medians of three runs):
 
 | Command on the 407,311-instruction probe | JavaScript core | Native engine |
 | --- | ---: | ---: |

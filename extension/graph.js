@@ -11,10 +11,24 @@
   const sliceBudget = 200;
   let laneState = {}, detailsExpanded = false;
   const number = value => value.toLocaleString('en-US');
+  const edgeText = edge => {
+    const field = edge.element === undefined ? edge.field : `${edge.field}[${edge.element}]`;
+    return field ? `${field} · ${edge.label}` : edge.label;
+  };
+  const plainTrace = () => { traceMode = $('trace-mode').value = 'hop'; $('depth-control').hidden = true; };
 
   function label(id) {
     if (id.startsWith('input:')) return 'Circuit input ' + id.slice(6);
     return '#' + id + '  ' + circuit.instructions[Number(id)]?.raw.op;
+  }
+
+  // A neighbour in a lane or slice: inputs are plain labels, instructions are buttons that select them.
+  function nodeElement(parent, id, text, className) {
+    const isInput = id.startsWith('input:');
+    const node = add(parent, isInput ? 'div' : 'button', text, className);
+    if (isInput) node.dataset.kind = 'circuit-input';
+    else node.onclick = () => select(Number(id), true);
+    return node;
   }
 
   function add(parent, tag, text, className) {
@@ -52,11 +66,7 @@
         const classification = add(line, 'td', (issue ?? kind).replaceAll('_', ' '), 'operand-kind');
         if (issue) classification.dataset.issue = 'true';
       }
-      if (row.operands.length > operandCount) {
-        add(panel, 'p', `Showing ${operandCount} of ${row.operands.length} operands.`, 'muted');
-        const more = add(panel, 'button', `Show all ${row.operands.length} operands`, 'show-more');
-        more.onclick = () => { detailsExpanded = true; draw(); $('operands').querySelector('table')?.focus(); };
-      }
+      showAll(panel, operandCount, row.operands.length, 'operands', () => $('operands').querySelector('table')?.focus());
     } else {
       add(panel, 'p', row.decoded ? 'No decoded operands.' : 'Operands unavailable. See Raw JSON.', 'muted');
     }
@@ -67,12 +77,14 @@
       add(definitions, 'h3', 'Defines');
       const definitionCount = detailsExpanded ? row.definitions.length : visibleLimit;
       for (const value of row.definitions.slice(0, definitionCount)) add(definitions, 'code', String(value));
-      if (row.definitions.length > definitionCount) {
-        add(definitions, 'p', `Showing ${definitionCount} of ${row.definitions.length} definitions.`, 'muted');
-        const more = add(definitions, 'button', `Show all ${row.definitions.length} definitions`, 'show-more');
-        more.onclick = () => { detailsExpanded = true; draw(); };
-      }
+      showAll(definitions, definitionCount, row.definitions.length, 'definitions');
     }
+  }
+
+  function showAll(parent, shown, total, noun, then) {
+    if (total <= shown) return;
+    add(parent, 'p', `Showing ${shown} of ${total} ${noun}.`, 'muted');
+    add(parent, 'button', `Show all ${total} ${noun}`, 'show-more').onclick = () => { detailsExpanded = true; draw(); then?.(); };
   }
 
   function showRaw(raw) {
@@ -168,8 +180,7 @@
         const grouped = new Map();
         for (const edge of edges) {
           const id = side === 'in' ? edge.source : edge.target;
-          if (!grouped.has(id)) grouped.set(id, []);
-          grouped.get(id).push(edge);
+          (grouped.get(id) ?? grouped.set(id, []).get(id)).push(edge);
         }
         laneState[side] = {neighbors: [...grouped], page: 0};
       }
@@ -184,16 +195,10 @@
       add(column, 'p', caption, 'lane-caption muted');
       if (!neighbors.length) add(column, 'p', side === 'in' ? 'No producers' : 'No consumers', 'muted lane-empty');
       for (const [id, links] of neighbors.slice(from, to)) {
-        const isInput = id.startsWith('input:');
-        const node = add(column, isInput ? 'div' : 'button', label(id), 'node');
-        if (isInput) node.dataset.kind = 'circuit-input';
-        for (const edge of links.slice(0, visibleLimit)) {
-          const field = edge.element === undefined ? edge.field : `${edge.field}[${edge.element}]`;
-          add(node, 'small', field ? `${field} · ${edge.label}` : edge.label);
-        }
+        const node = nodeElement(column, id, label(id), 'node');
+        for (const edge of links.slice(0, visibleLimit)) add(node, 'small', edgeText(edge));
         if (links.length > visibleLimit) add(node, 'small', `${links.length - visibleLimit} more operands. See Instruction details.`);
         connections.push({button: node, side});
-        if (!isInput) node.onclick = () => select(Number(id), true);
       }
       if (neighbors.length > visibleLimit) {
         add(column, 'p', `Showing ${from + 1}–${to} of ${neighbors.length} neighbors.`, 'muted lane-more');
@@ -226,16 +231,9 @@
   function scheduleConnectors(lanes, center, connections) {
     const svgNamespace = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNamespace, 'svg');
-    const defs = document.createElementNS(svgNamespace, 'defs');
-    const arrow = document.createElementNS(svgNamespace, 'marker');
-    for (const [key, value] of Object.entries({id: 'edge-end', viewBox: '0 0 8 8', refX: '7', refY: '4',
-      markerWidth: '5', markerHeight: '5', orient: 'auto'})) arrow.setAttribute(key, value);
-    const tip = document.createElementNS(svgNamespace, 'path');
-    tip.setAttribute('d', 'M 0 0 L 8 4 L 0 8 z');
-    tip.setAttribute('class', 'edge-tip');
-    arrow.appendChild(tip);
-    defs.appendChild(arrow);
-    svg.appendChild(defs);
+    svg.innerHTML = '<defs><marker id="edge-end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto">' +
+      '<path d="M 0 0 L 8 4 L 0 8 z" class="edge-tip"/></marker></defs>';
+    const defs = svg.firstChild;
     svg.setAttribute('class', 'connection-lines');
     svg.setAttribute('aria-hidden', 'true');
     lanes.prepend(svg);
@@ -245,22 +243,16 @@
       // Stacked lanes read top to bottom along a rail. Curves would cross sibling cards, so none are drawn.
       const stacked = applyLayout();
       if (stacked) return;
-      const box = lanes.getBoundingClientRect();
-      const middle = center.getBoundingClientRect();
-      const vertical = false;
+      const box = lanes.getBoundingClientRect(), middle = center.getBoundingClientRect();
       for (const {button, side} of connections) {
         const linked = button.getBoundingClientRect();
         const [from, to] = side === 'in' ? [linked, middle] : [middle, linked];
-        const x1 = (vertical ? from.left + from.width / 2 : from.right) - box.left;
-        const y1 = (vertical ? from.bottom : from.top + from.height / 2) - box.top;
-        const x2 = (vertical ? to.left + to.width / 2 : to.left) - box.left;
-        const y2 = (vertical ? to.top : to.top + to.height / 2) - box.top;
-        const midX = (x1 + x2) / 2, midY = (y1 + y2) / 2;
-        const control = vertical ? `${x1} ${midY} ${x2} ${midY}` : `${midX} ${y1} ${midX} ${y2}`;
+        const x1 = from.right - box.left, y1 = from.top + from.height / 2 - box.top;
+        const x2 = to.left - box.left, y2 = to.top + to.height / 2 - box.top, midX = (x1 + x2) / 2;
         const connector = document.createElementNS(svgNamespace, 'path');
         connector.setAttribute('class', 'connection');
         connector.setAttribute('marker-end', 'url(#edge-end)');
-        connector.setAttribute('d', `M ${x1} ${y1} C ${control} ${x2} ${y2}`);
+        connector.setAttribute('d', `M ${x1} ${y1} C ${midX} ${y1} ${midX} ${y2} ${x2} ${y2}`);
         svg.appendChild(connector);
       }
     };
@@ -276,8 +268,6 @@
     return stacked;
   }
 
-  window.addEventListener('resize', () => repaint());
-  if (typeof ResizeObserver === 'function') new ResizeObserver(() => repaint()).observe($('lanes'));
   $('previous').onclick = () => select(selected - 1);
   $('next').onclick = () => select(selected + 1);
   $('previous-match').onclick = () => select(neighbourMatch(-1));
@@ -300,10 +290,10 @@
   $('page-next').onclick = () => turnPage(1);
   $('list').addEventListener('scroll', () => renderWindow(), {passive: true});
   $('list').addEventListener('keydown', navigateList);
-  const resizeList = () => renderWindow(cursor);
-  window.addEventListener('resize', resizeList);
+  window.addEventListener('resize', () => { repaint(); renderWindow(cursor); });
   if (typeof ResizeObserver === 'function') {
-    const observer = new ResizeObserver(resizeList);
+    new ResizeObserver(() => repaint()).observe($('lanes'));
+    const observer = new ResizeObserver(() => renderWindow(cursor));
     observer.observe($('list'));
     observer.observe($('list-unit'));
   }
@@ -327,8 +317,7 @@
       for (const id of frontier) {
         for (const edge of edgesOf.get(id) ?? []) {
           const other = direction === 'backward' ? edge.source : edge.target;
-          const field = edge.element === undefined ? edge.field : `${edge.field}[${edge.element}]`;
-          const link = {from: id, text: field ? `${field} · ${edge.label}` : edge.label};
+          const link = {from: id, text: edgeText(edge)};
           const known = nodes.get(other);
           if (known) { if (known.level === level) known.via.push(link); continue; }
           if (nodes.size > sliceBudget) { omitted.add(other); continue; }
@@ -391,14 +380,9 @@
       const list = add(group, 'ul', '', 'slice-list');
       for (const [id, node] of members) {
         const item = add(list, 'li', '');
-        const isInput = id.startsWith('input:');
-        const row = isInput ? undefined : circuit.instructions[Number(id)];
-        const entry = add(item, isInput ? 'div' : 'button', label(id) + (row?.partial ? ' · partial decode' : ''), 'node slice-node');
-        if (isInput) entry.dataset.kind = 'circuit-input';
-        else {
-          entry.onclick = () => select(Number(id), true);
-          if (Number(id) === selected) entry.setAttribute('aria-current', 'true');
-        }
+        const row = id.startsWith('input:') ? undefined : circuit.instructions[Number(id)];
+        const entry = nodeElement(item, id, label(id) + (row?.partial ? ' · partial decode' : ''), 'node slice-node');
+        if (row && Number(id) === selected) entry.setAttribute('aria-current', 'true');
         if (explained) {
           entry.classList.add('finding-path');
           if (!outgoing.has(id)) {
@@ -461,10 +445,10 @@
     $('list').focus();
   }
 
+  const clearFilters = () => { for (const id of ['search', 'opcode-filter', 'status-filter']) $(id).value = ''; };
+
   function revealSelected() {
-    $('search').value = '';
-    $('opcode-filter').value = '';
-    $('status-filter').value = '';
+    clearFilters();
     refreshList();
     $('list').focus();
   }
@@ -504,31 +488,26 @@
     button.className = 'listitem';
     button.id = 'instruction-' + index;
     button.tabIndex = -1;
-    button.setAttribute('role', 'option');
-    button.setAttribute('aria-posinset', String(position + 1));
-    button.setAttribute('aria-setsize', String(matches.length));
-    button.setAttribute('aria-selected', 'false');
+    for (const [name, value] of [['role', 'option'], ['aria-posinset', position + 1], ['aria-setsize', matches.length], ['aria-selected', false]]) {
+      button.setAttribute(name, String(value));
+    }
     const description = [label(String(index))];
     button.dataset.index = String(index);
     add(button, 'span', String(index) + ' ', 'list-index');
     add(button, 'span', row.raw.op, 'list-op');
-    if (row.partial) {
-      description.push('partial decode');
-      add(button, 'span', '!', 'list-warning').setAttribute('aria-hidden', 'true');
-    }
+    // Markers are decoration; the description carries their meaning for assistive technology.
+    const marker = (text, className, meaning, data = {}) => {
+      const span = add(button, 'span', text, className);
+      Object.assign(span.dataset, data);
+      span.setAttribute('aria-hidden', 'true');
+      description.push(meaning);
+    };
+    if (row.partial) marker('!', 'list-warning', 'partial decode');
     if (row.findings) {
       const warning = row.findings.some(finding => finding.severity === 'warning');
-      const marker = add(button, 'span', warning ? '▲' : '●', 'list-lint');
-      marker.dataset.severity = warning ? 'warning' : 'info';
-      marker.setAttribute('aria-hidden', 'true');
-      description.push(warning ? 'lint warning' : 'lint note');
+      marker(warning ? '▲' : '●', 'list-lint', warning ? 'lint warning' : 'lint note', {severity: warning ? 'warning' : 'info'});
     }
-    if (row.change) {
-      const marker = add(button, 'span', {added: '+', removed: '−', changed: '~'}[row.change], 'list-change');
-      marker.dataset.change = row.change;
-      marker.setAttribute('aria-hidden', 'true');
-      description.push(row.change);
-    }
+    if (row.change) marker({added: '+', removed: '−', changed: '~'}[row.change], 'list-change', row.change, {change: row.change});
     button.title = description.join(', ');
     button.setAttribute('aria-label', [button.textContent.trim(), ...description.slice(1)].join(', '));
     button.onclick = () => { select(index); $('list').focus({preventScroll: true}); };
@@ -639,20 +618,18 @@
       add(entry, 'strong', finding.severity === 'warning' ? 'Warning' : 'Note');
       const actions = add(entry, 'div', '');
       add(actions, 'div', finding.message, 'finding-message');
-      const source = add(actions, 'button', finding.sourceLabel || 'Show finding in ZKIR', 'lint-jump');
-      source.type = 'button';
-      source.setAttribute('aria-label', source.textContent + ' · ' + finding.message);
-      source.onclick = () => vscode.postMessage({type: 'openFinding', side, findingIndex, revision: lint.revision});
+      const action = (text, onclick, labelled = true) => {
+        const button = add(actions, 'button', text, 'lint-jump');
+        button.type = 'button';
+        if (labelled) button.setAttribute('aria-label', text + ' · ' + finding.message);
+        button.onclick = onclick;
+      };
+      action(finding.sourceLabel || 'Show finding in ZKIR', () => vscode.postMessage({type: 'openFinding', side, findingIndex, revision: lint.revision}));
       actions.append(' · ');
-      const why = add(actions, 'button', 'Explain finding', 'lint-jump');
-      why.type = 'button';
-      why.setAttribute('aria-label', 'Explain finding · ' + finding.message);
-      why.onclick = () => explainFinding(finding);
+      action('Explain finding', () => explainFinding(finding));
       if (Number.isInteger(finding.instructionIndex)) {
         actions.append(' · ');
-        const button = add(actions, 'button', `Show instruction #${finding.instructionIndex}`, 'lint-jump');
-        button.type = 'button';
-        button.onclick = () => { closeLint(); select(finding.instructionIndex, true); };
+        action(`Show instruction #${finding.instructionIndex}`, () => { closeLint(); select(finding.instructionIndex, true); }, false);
       }
     }
     if (!lint.findings.length) closeLint();
@@ -689,19 +666,12 @@
       incoming.clear();
       outgoing.clear();
       for (const edge of circuit.edges) {
-        for (const [connections, id] of [[incoming, edge.target], [outgoing, edge.source]]) {
-          if (!connections.has(id)) connections.set(id, []);
-          connections.get(id).push(edge);
-        }
+        for (const [links, id] of [[incoming, edge.target], [outgoing, edge.source]]) (links.get(id) ?? links.set(id, []).get(id)).push(edge);
       }
       for (const id of ['search', 'jump', 'jump-go', 'opcode-filter', 'status-filter', 'trace-mode']) $(id).disabled = false;
-      if (explained) {
-        traceMode = $('trace-mode').value = 'hop';
-        $('depth-control').hidden = true;
-      }
+      if (explained) plainTrace();
       explained = undefined;
       sliceRoot = Math.max(0, Math.min(message.selected ?? 0, circuit.instructions.length - 1));
-      $('search').value = '';
       $('jump').value = '';
       $('jump-status').textContent = '';
       const filter = $('opcode-filter');
@@ -709,8 +679,7 @@
       for (const opcode of [...new Set(circuit.instructions.map(({raw}) => raw.op))].sort().slice(0, 500)) {
         filter.add(new Option(opcode, opcode));
       }
-      filter.value = '';
-      $('status-filter').value = '';
+      clearFilters();
       cursor = 0; selected = 0; lastReported = -1;
       laneState = {}; detailsExpanded = false;
       computeMatches();
@@ -727,8 +696,7 @@
     } else if (message.type === 'select' && circuit) {
       if (explained && !message.explain) {
         explained = undefined;
-        traceMode = $('trace-mode').value = 'hop';
-        $('depth-control').hidden = true;
+        plainTrace();
       }
       sliceRoot = message.selected;
       select(message.selected);

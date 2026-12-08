@@ -1,6 +1,22 @@
 // Bounded breadth-first trace over dependency edges, shared by the CLI and the agent server.
 // Each node appears once, at its shortest distance from the start.
 
+const indexed = new WeakMap();
+
+/**
+ * The edges into and out of each node id, cached per edges array.
+ * @template {{source: string, target: string}} E @param {E[]} edges @returns {{incoming: Map<string, E[]>, outgoing: Map<string, E[]>}}
+ */
+export function connections(edges) {
+  if (indexed.has(edges)) return indexed.get(edges);
+  const incoming = new Map(), outgoing = new Map();
+  for (const edge of edges) {
+    for (const [links, id] of [[incoming, edge.target], [outgoing, edge.source]]) (links.get(id) ?? links.set(id, []).get(id)).push(edge);
+  }
+  indexed.set(edges, {incoming, outgoing});
+  return {incoming, outgoing};
+}
+
 /**
  * @param {{instructions: any[], edges: {source: string, target: string, label: string, field: string}[]}} analysis
  * @param {number} start instruction index
@@ -22,12 +38,8 @@ export function traceFinding(analysis, finding, limit = 80) {
 
 function traceFrom({instructions, edges}, start, {direction = 'backward', depth = 2, limit = 200} = {}) {
   const backward = direction === 'backward';
-  const links = new Map();
-  for (const edge of edges) {
-    const from = backward ? edge.target : edge.source;
-    if (!links.has(from)) links.set(from, []);
-    links.get(from).push(edge);
-  }
+  const {incoming, outgoing} = connections(edges);
+  const links = backward ? incoming : outgoing;
   const describe = id => id.startsWith('input:') ? {id, input: id.slice(6)}
     : {id, index: Number(id), opcode: instructions[Number(id)].opcode};
   const root = String(start);

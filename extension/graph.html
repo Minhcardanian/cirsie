@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{cspSource}}; script-src 'nonce-{{nonce}}';">
+<link rel="stylesheet" href="{{css}}"></head><body>
+<header class="artifact-bar">
+  <div>
+    <h1>Circuit dependencies</h1>
+    <p id="file" class="artifact-name" hidden></p>
+  </div>
+  <div class="artifact-meta" id="artifact-meta" hidden>
+    <div class="side-switch" id="side-switch" role="group" aria-label="Artifact" hidden>
+      <button id="side-baseline" type="button" aria-pressed="true">Baseline</button>
+      <button id="side-candidate" type="button" aria-pressed="false">Candidate</button>
+    </div>
+    <span id="version"></span><span id="decode-status" class="decode-status"></span>
+    <button id="lint-chip" class="lint-chip" type="button" aria-expanded="false" aria-controls="lint-panel" aria-describedby="lint-chip-detail" hidden></button>
+    <span id="lint-chip-detail" class="visually-hidden"></span>
+  </div>
+</header>
+<main class="workbench">
+  <aside class="instruction-pane" aria-labelledby="instructions-title">
+    <div class="pane-header">
+      <h2 id="instructions-title">Instructions</h2>
+      <span id="list-count" aria-live="polite"></span>
+    </div>
+    <div class="search-wrap">
+      <input type="search" id="search" placeholder="Search instructions" aria-label="Search instructions" disabled>
+      <div class="jump-row" role="group" aria-label="Go to instruction number">
+        <input type="text" id="jump" inputmode="numeric" placeholder="#224" aria-label="Instruction number" disabled>
+        <button id="jump-go" type="button" disabled>Go</button>
+      </div>
+      <p id="jump-status" class="muted" role="status"></p>
+      <div class="filter-row">
+        <select id="opcode-filter" aria-label="Filter by opcode" disabled><option value="">All opcodes</option></select>
+        <select id="status-filter" aria-label="Filter by decode status" disabled>
+          <option value="">All decode states</option>
+          <option value="partial">Partial or undecoded</option>
+          <option value="decoded">Fully decoded</option>
+          <option value="changed" id="changed-option" hidden disabled>Changed in comparison</option>
+          <option value="lint" id="lint-option" hidden disabled>Has lint findings</option>
+        </select>
+      </div>
+    </div>
+    <p id="filter-notice" class="filter-notice" role="status" hidden>
+      <span id="filter-notice-text"></span> <button id="reveal" type="button">Show in list</button>
+    </p>
+    <div id="list" class="instruction-list" role="listbox" aria-label="Instructions" tabindex="0">
+      <div id="list-track" role="presentation">
+        <span id="list-unit" aria-hidden="true"></span><div id="list-window" role="presentation"></div>
+      </div>
+      <p id="list-empty" class="muted" hidden>No matching instructions.</p>
+    </div>
+    <nav id="pager" class="pager" aria-label="Instruction pages" hidden>
+      <button id="page-prev" type="button" aria-label="Previous page">‹</button>
+      <span id="page-status" aria-live="polite"></span>
+      <button id="page-next" type="button" aria-label="Next page">›</button>
+    </nav>
+  </aside>
+  <section class="trace-pane" aria-labelledby="heading">
+    <section id="lint-panel" class="lint-panel" aria-labelledby="lint-panel-title" hidden>
+      <div class="lint-panel-header">
+        <h2 id="lint-panel-title" tabindex="-1">Lint findings</h2>
+        <button id="lint-close" type="button" aria-label="Close lint findings">Close</button>
+      </div>
+      <p class="muted">Values that never reach a constraint, assertion, impact or output. Review each one; they are not confirmed bugs.</p>
+      <ul id="lint-list" class="lint-list"></ul>
+    </section>
+    <div class="instruction-bar">
+      <h2 id="heading" tabindex="-1">Open a baseline circuit to begin</h2>
+      <div class="toolbar" role="group" aria-label="Instruction navigation">
+        <button id="previous-match" aria-label="Previous matching instruction" title="Previous match in the current list" disabled>⇤</button>
+        <button id="previous" aria-label="Previous instruction in file" title="Previous instruction in file order" disabled>←</button>
+        <span id="counter" aria-live="polite"></span>
+        <button id="next" aria-label="Next instruction in file" title="Next instruction in file order" disabled>→</button>
+        <button id="next-match" aria-label="Next matching instruction" title="Next match in the current list" disabled>⇥</button>
+      </div>
+    </div>
+    <p id="explanation" class="instruction-description" hidden></p>
+    <p id="expression" class="expression" hidden></p>
+    <p id="warning" class="warning" role="status" hidden></p>
+    <div id="lint-note" class="lint-note" role="status" hidden></div>
+    <p id="change-note" class="change-note" role="status" hidden><span id="change-text"></span> <button id="counterpart" type="button" hidden></button></p>
+    <div class="trace-controls" role="group" aria-label="Trace">
+      <label>Trace <select id="trace-mode" disabled>
+        <option value="hop">One hop</option>
+        <option value="backward">Backward slice: what it depends on</option>
+        <option value="forward">Forward slice: what depends on it</option>
+      </select></label>
+      <label id="depth-control" hidden>Depth <select id="trace-depth">
+        <option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option>
+      </select></label>
+    </div>
+    <button id="to-details" class="to-details" type="button" hidden>Go to instruction details ↓</button>
+    <section id="slice" class="slice" aria-labelledby="slice-title" hidden>
+      <div class="slice-header">
+        <h3 id="slice-title" tabindex="-1"></h3>
+        <button id="slice-back" type="button" hidden></button>
+        <button id="slice-recenter" type="button" hidden></button>
+      </div>
+      <p id="slice-summary" class="muted" role="status"></p>
+      <div id="slice-body"></div>
+    </section>
+    <div class="trace-board" id="trace-board" hidden><div class="lanes" id="lanes"></div></div>
+  </section>
+  <aside id="inspector" class="inspector" aria-label="Instruction details" hidden>
+    <div class="pane-header"><h2 id="details-heading" tabindex="-1">Instruction details</h2></div>
+    <div class="inspector-switch" role="group" aria-label="Detail view">
+      <button id="show-operands" aria-pressed="true" aria-controls="operand-view">Operands</button>
+      <button id="show-raw" aria-pressed="false" aria-controls="raw-view">Raw JSON</button>
+    </div>
+    <section id="operand-view" aria-label="Operands">
+      <div id="operands"></div>
+      <div id="definitions" class="definitions" hidden></div>
+    </section>
+    <section id="raw-view" aria-label="Raw JSON" hidden>
+      <div class="raw-toolbar"><button id="copy-raw" type="button" hidden>Copy JSON</button><span id="copy-status" role="status"></span></div>
+      <pre id="raw" tabindex="0" aria-label="Raw instruction JSON"></pre>
+    </section>
+  </aside>
+</main><script nonce="{{nonce}}" src="{{script}}"></script></body></html>
