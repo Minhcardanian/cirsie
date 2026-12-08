@@ -1,6 +1,6 @@
 # Cirsie · ZKIR Explorer for VS Code
 
-![Cirsie logo](extension/logo.png)
+<img src="extension/logo.svg" alt="Cirsie logo" width="128">
 
 Cirsie inspects and compares Midnight circuit artifacts locally: in VS Code, a terminal or an AI agent.
 
